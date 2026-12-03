@@ -9,7 +9,7 @@ from threading import Barrier
 
 import pytest
 
-from app import create_app
+from app import create_app, seed_alerts
 from storage import SQLiteStore
 from test_leakguard import app, login, post_revoke
 
@@ -96,3 +96,49 @@ assert len(store.get_alerts()) == 5
 """
     subprocess.run([sys.executable, "-c", script, app.store.path],
                    cwd=os.path.dirname(__file__), check=True, timeout=15)
+
+
+def test_query_snapshots_cannot_mutate_persisted_data_or_metrics(app):
+    app.store.mark_revoked(1, "bob", datetime.now(timezone.utc))
+    expected_alerts = app.store.get_alerts()
+    expected_revoked = app.store.list_revoked()
+    expected_audit = app.store.get_audit()
+    admin, _ = login(app, "alice")
+    expected_metrics = admin.get("/admin/metrics").get_json()
+
+    snapshots = (app.store.get_alerts()[0], app.store.get_alert(1),
+                 app.store.list_revoked()[0])
+    for snapshot in snapshots:
+        snapshot.update(status="open", created_at="changed", revoke_duration_seconds=9999)
+        assert app.store.get_alerts() == expected_alerts
+        assert app.store.get_alert(1) == expected_alerts[0]
+        assert app.store.list_revoked() == expected_revoked
+        assert app.store.get_audit() == expected_audit
+        assert admin.get("/admin/metrics").get_json() == expected_metrics
+
+
+def test_concurrent_initialization_seeds_new_database_once(tmp_path):
+    path = tmp_path / "new" / "shared.sqlite3"
+    assert not path.exists()
+    barrier = Barrier(2)
+    seed_calls = []
+
+    def start_worker(index):
+        def seed():
+            seed_calls.append(index)
+            alerts = seed_alerts()
+            for alert in alerts:
+                alert["created_at"] = datetime(2026, 12, index + 1, tzinfo=timezone.utc).isoformat()
+            return alerts
+
+        barrier.wait(timeout=5)
+        return SQLiteStore(path, seed).get_alerts()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(start_worker, (0, 1)))
+    assert len(seed_calls) == 1
+    assert first == second
+    assert len(first) == 5
+    assert [a["id"] for a in first] == [1, 2, 3, 4, 5]
+    expected_time = datetime(2026, 12, seed_calls[0] + 1, tzinfo=timezone.utc).isoformat()
+    assert {a["created_at"] for a in first} == {expected_time}
