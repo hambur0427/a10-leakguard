@@ -2,6 +2,7 @@
 import json
 import shutil
 import os
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,7 +19,7 @@ def app(tmp_path, monkeypatch):
     path = tmp_path / "flags.json"
     shutil.copy(os.path.join(HERE, "flags.json"), path)
     monkeypatch.setattr(flags, "FLAGS_PATH", str(path))
-    return create_app(secret_key="test-only-key")
+    return create_app(secret_key="test-only-key", database_path=tmp_path / "test.sqlite3")
 
 
 def login(app, name):
@@ -69,13 +70,13 @@ def test_on_owner_can_revoke_own_repo(app):
     r = post_revoke(c, t, 1)
     assert r.status_code == 200
     assert len(r.get_json()["checklist"]) >= 4
-    assert app.alerts[0]["status"] == "revoked"
+    assert app.store.get_alerts()[0]["status"] == "revoked"
 
 
 def test_on_owner_cannot_revoke_other_repo(app):
     c, t = login(app, "bob")
     assert post_revoke(c, t, 4).status_code == 403  # alert 4 屬於 team/web
-    assert app.alerts[3]["status"] == "open"
+    assert app.store.get_alerts()[3]["status"] == "open"
 
 
 def test_on_member_cannot_revoke(app):
@@ -95,7 +96,7 @@ def test_anonymous_gets_401(app):
 def test_missing_csrf_rejected(app):
     c, _ = login(app, "bob")
     assert c.post("/alerts/1/revoke").status_code == 403
-    assert app.alerts[0]["status"] == "open"
+    assert app.store.get_alerts()[0]["status"] == "open"
 
 
 def test_double_revoke_conflict(app):
@@ -122,7 +123,7 @@ def test_off_hides_button_and_blocks_api(app):
     assert "一鍵撤銷並產生輪替清單" not in c.get("/alerts").get_data(as_text=True)
     r = post_revoke(c, t, 1)  # 直接打 API，不經過按鈕
     assert r.status_code == 404
-    assert app.alerts[0]["status"] == "open"
+    assert app.store.get_alerts()[0]["status"] == "open"
 
 
 def test_off_blocks_even_admin(app):
@@ -205,7 +206,7 @@ def test_invalid_csrf_never_mutates_state(app, token, path):
     r = c.post(path, json={"enabled": False}, headers=headers)
     assert r.status_code == 403
     assert flags.load_flags() == before
-    assert app.alerts[0]["status"] == "open"
+    assert app.store.get_alerts()[0]["status"] == "open"
 
 
 def test_owner_notification_api_filters_other_repositories(app):
@@ -217,17 +218,18 @@ def test_off_denial_is_audited_without_mutation(app):
     set_flag(flags.FLAGS_PATH, "one_click_revoke", enabled=False)
     c, t = login(app, "bob")
     assert post_revoke(c, t, 1).status_code == 404
-    assert app.alerts[0]["status"] == "open"
-    assert app.audit[-1]["action"] == "revoke_denied"
-    assert app.audit[-1]["reason"] == "flag_off"
+    assert app.store.get_alerts()[0]["status"] == "open"
+    assert app.store.get_audit()[-1]["action"] == "revoke_denied"
+    assert app.store.get_audit()[-1]["reason"] == "flag_off"
 
 
-def test_environment_key_and_cookie_configuration(monkeypatch):
+def test_environment_key_and_cookie_configuration(monkeypatch, tmp_path):
     # An ephemeral test value, not a production credential.
     import secrets
     key = secrets.token_hex(32)
     monkeypatch.setenv("SECRET_KEY", key)
     monkeypatch.setenv("COOKIE_SECURE", "1")
+    monkeypatch.setenv("LEAKGUARD_DB_PATH", str(tmp_path / "environment.sqlite3"))
     instance = create_app()
     assert instance.secret_key == key
     assert instance.config["SESSION_COOKIE_HTTPONLY"] is True
@@ -237,7 +239,7 @@ def test_environment_key_and_cookie_configuration(monkeypatch):
 
 # Issue #16: creation-to-revocation metrics and validated rollout input.
 def test_alert_created_at_is_utc(app):
-    for alert in app.alerts:
+    for alert in app.store.get_alerts():
         created_at = datetime.fromisoformat(alert["created_at"])
         assert created_at.utcoffset() == timedelta(0)
         assert created_at <= datetime.now(timezone.utc)
@@ -271,12 +273,15 @@ def test_metrics_median_and_count_only_successful_revokes(app, monkeypatch):
     monkeypatch.setattr("app.datetime", FrozenDatetime)
     c, token = login(app, "bob")
     admin, _ = login(app, "alice")
-    for alert, seconds in zip(app.alerts, [10, 100, 30]):
-        alert["created_at"] = (now - timedelta(seconds=seconds)).isoformat()
+    for alert, seconds in zip(app.store.get_alerts(), [10, 100, 30]):
+        with sqlite3.connect(app.store.path) as db:
+            db.execute("UPDATE alerts SET created_at = ? WHERE id = ?",
+                       ((now - timedelta(seconds=seconds)).isoformat(), alert["id"]))
         assert post_revoke(c, token, alert["id"]).status_code == 200
+        alert = app.store.get_alert(alert["id"])
         assert alert["revoked_at"] == now.isoformat()
         assert alert["revoke_duration_seconds"] == seconds
-        assert app.audit[-1]["revoke_duration_seconds"] == seconds
+        assert app.store.get_audit()[-1]["revoke_duration_seconds"] == seconds
         expected = {1: 10, 2: 55, 3: 30}[alert["id"]]
         assert admin.get("/admin/metrics").get_json() == {
             "revoke_count": alert["id"], "median_revoke_duration_seconds": expected,
@@ -284,7 +289,7 @@ def test_metrics_median_and_count_only_successful_revokes(app, monkeypatch):
     assert post_revoke(c, token, 1).status_code == 409
     assert post_revoke(c, token, 4).status_code == 403
     assert post_revoke(c, token, 999).status_code == 404
-    assert "revoke_duration_seconds" not in app.alerts[3]
+    assert "revoke_duration_seconds" not in app.store.get_alerts()[3]
     assert admin.get("/admin/metrics").get_json() == {
         "revoke_count": 3, "median_revoke_duration_seconds": 30,
     }
@@ -299,7 +304,7 @@ def test_invalid_rollout_returns_400_without_mutation(app, rollout):
                headers={"X-CSRF-Token": token})
     assert r.status_code == 400
     assert flags.load_flags() == before
-    assert app.audit == []
+    assert app.store.get_audit() == []
 
 
 @pytest.mark.parametrize("rollout", [0, 100, 20, "20"])
