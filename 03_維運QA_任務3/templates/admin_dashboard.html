@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理儀表頁 · LeakGuard</title>
+  <style>
+    :root { color-scheme: light; font-family: "Microsoft JhengHei", system-ui, sans-serif; color: #203347; background: #f5f7fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1024px; margin: 48px auto; padding: 0 28px; }
+    header { border-bottom: 1px solid #cbd5df; padding-bottom: 24px; }
+    h1 { font-size: 32px; margin: 12px 0; }
+    h2 { margin-top: 36px; font-size: 23px; }
+    p { line-height: 1.7; }
+    .eyebrow, .muted { color: #526579; }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 28px 0; }
+    .metrics div { background: white; padding: 24px; border-top: 3px solid #24677a; }
+    dt { font-size: 17px; }
+    dd { margin: 14px 0 0; font-size: 38px; font-weight: 700; }
+    .unit { font-size: 17px; font-weight: 400; }
+    .empty { font-size: 27px; }
+    table { width: 100%; border-collapse: collapse; background: white; text-align: left; }
+    caption { text-align: left; margin: 10px 0 16px; color: #526579; }
+    th, td { padding: 18px 16px; border-bottom: 1px solid #dae1e8; }
+    th { font-size: 15px; color: #526579; }
+    code { font-size: 16px; }
+    .on { color: #11623d; font-weight: 700; }
+    .off { color: #a02d28; font-weight: 700; }
+    .note { font-size: 15px; color: #526579; }
+    nav { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 30px; }
+    a { color: #1c637a; text-underline-offset: 4px; }
+    @media (max-width: 640px) {
+      main { margin: 24px auto; padding: 0 16px; }
+      .metrics { grid-template-columns: 1fr; gap: 16px; }
+      th, td { padding: 14px 8px; }
+      code { font-size: 12px; overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="eyebrow">LeakGuard · ADMIN</span>
+    <h1>管理儀表頁</h1>
+    <p class="muted">僅供管理員檢視。目前登入：{{ user }}（admin）</p>
+  </header>
+  <section aria-labelledby="metrics-heading">
+    <h2 id="metrics-heading">撤銷成果</h2>
+    <dl class="metrics">
+      <div><dt>成功撤銷次數</dt><dd><span id="revoke-count">{{ revoke_count }}</span> <span class="unit">次</span></dd></div>
+      <div><dt>撤銷耗時中位數</dt><dd>{% if median_seconds is none %}<span id="median-seconds" class="empty">尚無樣本</span>{% else %}<span id="median-seconds">{{ '%.2f'|format(median_seconds) }}</span> <span class="unit">秒</span>{% endif %}</dd></div>
+    </dl>
+    <p class="note">耗時為「告警建立到成功撤銷」，不是 API 執行延遲。僅計入成功撤銷；拒絕及重複操作不增加次數。</p>
+  </section>
+  <section aria-labelledby="flags-heading">
+    <h2 id="flags-heading">功能開關</h2>
+    <table>
+      <caption>總開關與目前管理員的實際生效狀態</caption>
+      <thead><tr><th scope="col">功能</th><th scope="col">總開關</th><th scope="col">開放比例</th><th scope="col">對 {{ user }} 生效</th></tr></thead>
+      <tbody>{% for flag in flag_states %}
+        <tr id="flag-{{ flag.name }}">
+          <th scope="row"><code>{{ flag.name }}</code></th>
+          <td class="{{ 'on' if flag.enabled else 'off' }}">{{ 'ON' if flag.enabled else 'OFF' }}</td>
+          <td>{{ flag.rollout }}%</td>
+          <td class="{{ 'on' if flag.effective else 'off' }}">{{ 'ON' if flag.effective else 'OFF' }}</td>
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+    <p class="note">總開關 OFF 為緊急關閉，對所有人停用；ON 時仍依 rollout 與使用者分組決定是否生效。開關不取代伺服器端權限檢查。</p>
+  </section>
+  <p class="note" id="data-source">{% if persistent %}資料來源：共用 SQLite；每次開啟頁面重新讀取成功撤銷資料。{% else %}資料來源：目前程序記憶體；重啟會重置，多 worker 的數值可能不同。{% endif %}</p>
+  <nav aria-label="管理功能"><a href="/alerts">告警頁面</a><a href="/admin/metrics">指標 JSON</a><a href="/admin/audit">稽核紀錄</a></nav>
+</main>
+</body>
+</html>

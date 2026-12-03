@@ -13,6 +13,7 @@ from statistics import median
 from flask import Flask, abort, jsonify, render_template_string, request, session
 
 import flags
+from dashboard import register_dashboard
 
 # ---- 示範資料 ----------------------------------------------------------
 USERS = {
@@ -223,6 +224,7 @@ def create_app(secret_key=None):
             abort(403)
         return jsonify(app.audit)
 
+    register_dashboard(app, current_user)
     return app
 
 
