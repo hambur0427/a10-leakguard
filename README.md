@@ -37,9 +37,30 @@ SECRET_KEY=$(python3 -c "import secrets;print(secrets.token_hex(32))") python ap
 ## 限制（誠實標示）
 
 - 登入是簡化版，正式版規劃改用 GitHub OAuth / OIDC
-- 資料與稽核紀錄在記憶體，重啟即消失
+- 告警、撤銷狀態與稽核使用 SQLite；同機 worker 必須設定相同的絕對資料庫路徑。支援單機小規模示範，不支援跨主機／網路磁碟共享或高寫入量；寫入以交易序列化，鎖定最多等待 10 秒。
 - 「撤銷」只改狀態，未真的呼叫各服務的撤銷 API
 - Dependabot 處理表是範本，需用你們 repo 的實際警示填寫
+
+## SQLite 持久化（B，issue #22）
+
+預設資料庫為 `03_維運QA_任務3/instance/leakguard.sqlite3`，與啟動工作目錄無關。
+可用環境變數 `LEAKGUARD_DB_PATH` 設定持久化磁碟上的絕對路徑，或用
+`create_app(database_path=...)` 指定測試檔案。同機所有 worker 要共用此檔案及固定的
+`SECRET_KEY`，並限制資料庫目錄的存取權。容器部署需掛載持久化 volume。
+
+只有 alerts 表沒有資料才建立五筆示範告警；重啟不補回缺少的告警、不重置
+`created_at`。舊版程序記憶體沒有可自動還原的持久化來源；升級前需另行匯出需要保留的資料。
+撤銷及成功稽核同一交易提交；重複或並行撤銷只有一次成功，其餘回 409。
+資料存取使用 `app.store`，完整介面契約見 issue #22；查詢結果是快照，修改 dict 不會寫回。
+
+`/admin/metrics` 每次從成功撤銷資料重算次數與中位數，不依賴 worker 記憶體。
+耗時仍是「告警建立至成功撤銷」，不是 API 執行時間；未處理的示範告警放得越久，之後撤銷的耗時越大是此定義的自然結果。
+成功撤銷後耗時固定，重啟不變，不能將此指標當成 API 效能或真實服務商撤銷成效。
+
+資料庫及 journal/WAL 等相關檔案已排除 git；備份可停止全部 worker 後複製資料庫，
+或使用 SQLite backup API。仍未提供備份排程、資料保留政策、schema migration 或防竄改稽核。
+功能開關仍使用 `flags.json`，不在本次 SQLite 持久化範圍，多 worker 同時修改旗標的協調仍有限制。
+測試使用各自的暫存資料庫，不會更動示範檔案。
 
 ## 團隊與目標（Task 1）
 

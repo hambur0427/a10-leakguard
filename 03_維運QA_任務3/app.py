@@ -2,7 +2,7 @@
 
 這是示範用的最小版本：
 - 登入以 /login/<使用者> 簡化（正式版規劃改用 GitHub OAuth / OIDC）
-- 資料存在記憶體（正式版規劃改用資料庫）
+- 告警、撤銷與稽核存入同機共用 SQLite
 - SECRET_KEY 從環境變數讀取，不寫在程式碼裡
 """
 import os
@@ -13,6 +13,8 @@ from statistics import median
 from flask import Flask, abort, jsonify, render_template_string, request, session
 
 import flags
+from dashboard import register_dashboard
+from storage import SQLiteStore, AlertNotFound, AlreadyRevoked
 
 # ---- 示範資料 ----------------------------------------------------------
 USERS = {
@@ -89,7 +91,7 @@ PAGE = """
 """
 
 
-def create_app(secret_key=None):
+def create_app(secret_key=None, database_path=None):
     app = Flask(__name__)
     key = secret_key or os.environ.get("SECRET_KEY")
     if not key:
@@ -101,8 +103,9 @@ def create_app(secret_key=None):
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "0") == "1",
     )
-    app.alerts = seed_alerts()
-    app.audit = []
+    app.config["DATABASE_PATH"] = database_path or os.environ.get("LEAKGUARD_DB_PATH") or os.path.join(
+        app.root_path, "instance", "leakguard.sqlite3")
+    app.store = SQLiteStore(app.config["DATABASE_PATH"], seed_alerts)
 
     # ---- 輔助函式 -------------------------------------------------------
     def current_user():
@@ -117,14 +120,14 @@ def create_app(secret_key=None):
             abort(403)
 
     def log(user, action, **kw):
-        app.audit.append(
+        app.store.append_audit(
             {"time": datetime.now(timezone.utc).isoformat(), "user": user, "action": action, **kw}
         )
 
     def visible_alerts(name, info):
         if info["role"] == "admin":
-            return app.alerts
-        return [a for a in app.alerts if a["repo"] in info["repos"]]
+            return app.store.get_alerts()
+        return [a for a in app.store.get_alerts() if a["repo"] in info["repos"]]
 
     # ---- 路由 -----------------------------------------------------------
     @app.get("/login/<name>")
@@ -142,7 +145,7 @@ def create_app(secret_key=None):
         revoke_on = flags.is_on("one_click_revoke", name)
         notify_on = flags.is_on("severity_notify", name)
         items = visible_alerts(name, info)
-        owned = set(info["repos"]) | ({a["repo"] for a in app.alerts} if info["role"] == "admin" else set())
+        owned = set(info["repos"]) | ({a["repo"] for a in items} if info["role"] == "admin" else set())
         return render_template_string(
             PAGE,
             user=name, role=info["role"], alerts=items, owned=owned,
@@ -170,18 +173,18 @@ def create_app(secret_key=None):
         if info["role"] not in ("repo_owner", "admin"):
             log(name, "revoke_denied", reason="role", alert=alert_id)
             abort(403)
-        alert = next((a for a in app.alerts if a["id"] == alert_id), None)
+        alert = app.store.get_alert(alert_id)
         if alert is None:
             abort(404)
         if info["role"] != "admin" and alert["repo"] not in info["repos"]:
             log(name, "revoke_denied", reason="not_owner", alert=alert_id)
             abort(403)
-        if alert["status"] != "open":
+        try:
+            alert = app.store.mark_revoked(alert_id, name, datetime.now(timezone.utc))
+        except AlertNotFound:
+            abort(404)
+        except AlreadyRevoked:
             abort(409)
-        revoked_at = datetime.now(timezone.utc)
-        duration = (revoked_at - datetime.fromisoformat(alert["created_at"])).total_seconds()
-        alert.update(status="revoked", revoked_at=revoked_at.isoformat(), revoke_duration_seconds=duration)
-        log(name, "revoke", alert=alert_id, repo=alert["repo"], revoke_duration_seconds=duration)
         return jsonify(ok=True, alert=alert_id, checklist=rotation_checklist(alert))
 
     @app.post("/admin/flags/<flag>")
@@ -210,7 +213,7 @@ def create_app(secret_key=None):
         _, info = current_user()
         if info["role"] != "admin":
             abort(403)
-        durations = [a["revoke_duration_seconds"] for a in app.alerts if a["status"] == "revoked"]
+        durations = [a["revoke_duration_seconds"] for a in app.store.list_revoked()]
         return jsonify(
             revoke_count=len(durations),
             median_revoke_duration_seconds=median(durations) if durations else None,
@@ -221,8 +224,9 @@ def create_app(secret_key=None):
         name, info = current_user()
         if info["role"] != "admin":
             abort(403)
-        return jsonify(app.audit)
+        return jsonify(app.store.get_audit())
 
+    register_dashboard(app, current_user)
     return app
 
 
