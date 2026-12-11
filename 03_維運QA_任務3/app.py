@@ -12,11 +12,12 @@ import secrets
 from datetime import datetime, timezone
 from statistics import median
 
-from flask import Flask, abort, jsonify, render_template_string, request, session
+from flask import Flask, abort, jsonify, render_template, request, session
 
 import flags
 from agents import parse_agent_tokens, post_webhook, register_agent_api
 from dashboard import register_dashboard
+from owner_api import parse_owner_tokens, register_owner_api
 from proxy import POLICIES, http_forward, register_proxy, service_keys_from_env
 from storage import SQLiteStore, AlertNotFound, AlreadyRevoked, RequestNotFound, RequestNotPending
 
@@ -64,92 +65,8 @@ def rotation_checklist(alert):
     ]
 
 
-PAGE = """
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
-<title>LeakGuard</title>
-<style>
- body{font-family:sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem}
- table{border-collapse:collapse;width:100%} td,th{border:1px solid #bbb;padding:.4rem .6rem}
- .on{color:#157f3b;font-weight:bold} .off{color:#b3261e;font-weight:bold}
- .high{background:#fde8e6}.medium{background:#fff4d6}.low{background:#eef3f8}
-</style>
-<h1>LeakGuard 洩漏金鑰通報</h1>
-{% if inbox %}
-<h2>通知</h2>
-<ul>{% for n in inbox[:5] %}<li>{{ n.created_at[:19] }}｜{{ n.message }}</li>{% endfor %}</ul>
-{% endif %}
-{% if pending %}
-<h2>待核准的撤銷申請（由 AI agent 提出）</h2>
-<table>
-<tr><th>申請</th><th>告警</th><th>Agent</th><th>理由</th><th>操作</th></tr>
-{% for r in pending %}
-<tr><td>{{ r.id }}</td><td>#{{ r.alert_id }}</td><td>{{ r.agent }}</td><td>{{ r.reason }}</td>
- <td>
-  <form method="post" action="/revoke-requests/{{ r.id }}/approve" style="display:inline">
-   <input type="hidden" name="csrf" value="{{ csrf }}"><button>核准並撤銷</button></form>
-  <form method="post" action="/revoke-requests/{{ r.id }}/reject" style="display:inline">
-   <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
- </td></tr>
-{% endfor %}
-</table>
-{% endif %}
-<p>登入：<b>{{ user }}</b>（{{ role }}）｜
- one_click_revoke：<span class="{{ 'on' if revoke_on else 'off' }}">{{ 'ON' if revoke_on else 'OFF' }}</span>｜
- severity_notify：<span class="{{ 'on' if notify_on else 'off' }}">{{ 'ON' if notify_on else 'OFF' }}</span></p>
-{% if proxy_pending %}
-<h2>待核准的代理請求（agent 想用你的服務金鑰）</h2>
-<table>
-<tr><th>申請</th><th>Agent</th><th>服務</th><th>請求</th><th>理由</th><th>操作</th></tr>
-{% for r in proxy_pending %}
-<tr><td>{{ r.id }}</td><td>{{ r.agent }}</td><td>{{ r.service }}</td><td>{{ r.method }} {{ r.path }}</td><td>{{ r.reason }}</td>
- <td>
-  <form method="post" action="/proxy-requests/{{ r.id }}/approve" style="display:inline">
-   <input type="hidden" name="csrf" value="{{ csrf }}"><button>核准並執行</button></form>
-  <form method="post" action="/proxy-requests/{{ r.id }}/reject" style="display:inline">
-   <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
- </td></tr>
-{% endfor %}
-</table>
-{% endif %}
-{% if role in ('repo_owner', 'admin') %}
-<h2>Agent 狀態</h2>
-<table>
-<tr><th>Agent</th><th>狀態</th><th>操作</th></tr>
-{% for ag in agents %}
-{% set st = agent_status.get(ag) %}
-<tr><td>{{ ag }}</td>
- <td>{% if st and st.suspended %}<span class="off">已暫停</span>（{{ st.reason }}）{% else %}<span class="on">運作中</span>{% endif %}</td>
- <td>
- {% if not (st and st.suspended) %}
-  <form method="post" action="/admin/agents/{{ ag }}/suspend"><input type="hidden" name="csrf" value="{{ csrf }}"><button>緊急停止</button></form>
- {% elif role == 'admin' %}
-  <form method="post" action="/admin/agents/{{ ag }}/resume"><input type="hidden" name="csrf" value="{{ csrf }}"><button>恢復</button></form>
- {% else %}需 admin 恢復{% endif %}
- </td></tr>
-{% endfor %}
-</table>
-{% endif %}
-<h2>告警</h2>
-<table>
-<tr><th>#</th><th>Repo</th><th>類型</th><th>嚴重度</th><th>通知管道</th><th>狀態</th><th>操作</th></tr>
-{% for a in alerts %}
-<tr class="{{ a.severity if notify_on else '' }}">
- <td>{{ a.id }}</td><td>{{ a.repo }}</td><td>{{ a.type }}</td><td>{{ a.severity }}</td>
- <td>{{ channels[a.id] }}</td><td>{{ a.status }}</td>
- <td>
- {% if revoke_on and a.repo in owned and a.status == 'open' %}
-  <form method="post" action="/alerts/{{ a.id }}/revoke">
-   <input type="hidden" name="csrf" value="{{ csrf }}"><button>一鍵撤銷並產生輪替清單</button>
-  </form>
- {% elif a.status == 'open' %}手動處理{% else %}已撤銷{% endif %}
- </td></tr>
-{% endfor %}
-</table>
-"""
-
-
 def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None,
-               service_keys=None, forwarder=None):
+               service_keys=None, forwarder=None, owner_tokens=None):
     app = Flask(__name__)
     key = secret_key or os.environ.get("SECRET_KEY")
     if not key:
@@ -172,6 +89,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
     # 代理用的真 key：只從環境變數（或測試參數）讀入，不會出現在任何回應裡
     app.config["SERVICE_KEYS"] = service_keys if service_keys is not None else service_keys_from_env()
     app.http_forward = forwarder or http_forward
+    # owner token：讓 owner 在 Duet（MCP）裡核准或拒絕；只存雜湊
+    app.config["OWNER_TOKEN_HASHES"] = parse_owner_tokens(
+        owner_tokens if owner_tokens is not None else os.environ.get("LEAKGUARD_OWNER_TOKENS"), USERS)
 
     # ---- 輔助函式 -------------------------------------------------------
     def current_user():
@@ -195,6 +115,12 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             return app.store.get_alerts()
         return [a for a in app.store.get_alerts() if a["repo"] in info["repos"]]
 
+    def pending_revokes_for(name, info):
+        if info["role"] not in ("repo_owner", "admin"):
+            return []
+        visible_ids = {a["id"] for a in visible_alerts(name, info)}
+        return [r for r in app.store.list_requests("pending") if r["alert_id"] in visible_ids]
+
     # ---- 路由 -----------------------------------------------------------
     @app.get("/login/<name>")
     def login(name):
@@ -212,11 +138,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         notify_on = flags.is_on("severity_notify", name)
         items = visible_alerts(name, info)
         owned = set(info["repos"]) | ({a["repo"] for a in items} if info["role"] == "admin" else set())
-        visible_ids = {a["id"] for a in items}
-        pending = [r for r in app.store.list_requests("pending")
-                   if r["alert_id"] in visible_ids and info["role"] in ("repo_owner", "admin")]
-        return render_template_string(
-            PAGE,
+        pending = pending_revokes_for(name, info)
+        return render_template(
+            "alerts.html", nav="alerts", alert_map={a["id"]: a for a in items},
             user=name, role=info["role"], alerts=items, owned=owned,
             revoke_on=revoke_on, notify_on=notify_on, csrf=session["csrf"],
             inbox=app.store.get_notifications(name), pending=pending,
@@ -265,9 +189,13 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         return jsonify(app.store.get_notifications(name))
 
     def decide(request_id, approve):
-        # 與一鍵撤銷相同的伺服器端檢查：①登入 ②CSRF ③開關 ④角色 ⑤擁有者
+        # 網頁：①登入 ②CSRF，之後與 Duet 走同一套檢查
         name, info = current_user()
         check_csrf()
+        return jsonify(decide_revoke(name, info, request_id, approve, via="web"))
+
+    def decide_revoke(name, info, request_id, approve, via):
+        # 與一鍵撤銷相同的伺服器端檢查：③開關 ④角色 ⑤擁有者
         if not flags.is_on("one_click_revoke", name):
             log(name, "request_decision_denied", reason="flag_off", request=request_id)
             abort(404)
@@ -290,12 +218,14 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         except (RequestNotPending, AlreadyRevoked):
             abort(409)
         verb = "核准並撤銷" if approve else "拒絕"
+        where = "（在 Duet 中）" if via == "mcp" else ""
+        log(name, "request_" + req["status"], request=request_id, via=via)
         notify(alert["repo"], "revoke_" + req["status"],
-               f"{name} {verb}了 {req['agent']} 對 #{alert['id']} 的撤銷申請",
+               f"{name}{where}{verb}了 {req['agent']} 對 #{alert['id']} 的撤銷申請",
                alert_id=alert["id"], request_id=request_id)
         if approve:
-            return jsonify(ok=True, request=req, checklist=rotation_checklist(revoked))
-        return jsonify(ok=True, request=req)
+            return {"ok": True, "request": req, "checklist": rotation_checklist(revoked)}
+        return {"ok": True, "request": req}
 
     @app.post("/revoke-requests/<int:request_id>/approve")
     def approve_request(request_id):
@@ -345,7 +275,10 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         return jsonify(app.store.get_audit())
 
     notify, notify_users, current_agent = register_agent_api(app, USERS, log, rotation_checklist)
-    proxy_pending_for = register_proxy(app, USERS, log, current_agent, notify_users, current_user, check_csrf)
+    proxy_pending_for, decide_proxy = register_proxy(app, USERS, log, current_agent, notify_users,
+                                                     current_user, check_csrf)
+    register_owner_api(app, USERS, log, visible_alerts, pending_revokes_for, proxy_pending_for,
+                       decide_revoke, decide_proxy)
     register_dashboard(app, current_user)
     return app
 

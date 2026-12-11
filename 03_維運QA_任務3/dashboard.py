@@ -30,7 +30,7 @@ def register_dashboard(app, current_user):
             for flag in ("one_click_revoke", "severity_notify")
         ]
         response = app.make_response(render_template(
-            "admin_dashboard.html", user=name,
+            "admin_dashboard.html", user=name, role="admin", nav="dashboard",
             revoke_count=len(durations),
             median_seconds=median(durations) if durations else None,
             flag_states=flag_states, persistent=store is not None,

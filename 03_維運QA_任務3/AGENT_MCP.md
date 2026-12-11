@@ -82,6 +82,33 @@ agent →（自己的 agent token）→ POST /api/agent/proxy → LeakGuard 檢�
 - **稽核**：每次轉送記錄 agent、服務、方法、路徑（不含查詢字串）、狀態碼、耗時；不記 key 與內容。上游若把 key 原樣回傳，會被換成 `[REDACTED]`。
 - **開關**：`agent_proxy` 關閉時整個代理回 404。
 
+## 在 Duet 裡同意或拒絕
+
+需要核准的申請（撤銷、付款、刪除）除了在網頁按，也可以直接在 Duet 裡決定：
+
+1. agent 呼叫 `request_revoke` 或 `call_service`，LeakGuard 建立待核准申請
+2. MCP server 透過 **MCP elicitation** 在 Duet 裡跳出確認視窗，顯示 agent、請求內容與理由
+3. **使用者自己**在視窗裡選「同意」或「拒絕」（AI 不會替你回答）
+4. MCP server 用 owner token 呼叫 `POST /api/owner/approvals/<revoke|proxy>/<id>`，和網頁按鈕走同一套檢查
+5. 結果寫進稽核（`via: mcp`），通知與網頁會顯示「（在 Duet 中）」；網頁每 8 秒自動更新
+
+| 情況 | 結果 |
+|---|---|
+| 選「同意」 | 立即撤銷，或補上 key 送出請求 |
+| 選「拒絕」或按「不要」 | 申請被拒絕，請求不會送出 |
+| 關掉視窗 | 申請維持待核准，可稍後在網頁處理 |
+| Duet 不支援確認視窗 | 申請維持待核准，改到網頁處理 |
+| 沒設定 owner token | 只能在網頁處理 |
+
+另一個工具 `review_approvals` 會把所有待核准的申請逐一跳出確認視窗。
+
+設定（在 MCP server 的環境變數加上 owner token）：
+
+```
+LeakGuard 端：  LEAKGUARD_OWNER_TOKENS="bob:<owner token>"
+MCP server 端： LEAKGUARD_OWNER_TOKEN=<同一個 owner token>
+```
+
 ## 已知限制
 
 - 撤銷仍是在 LeakGuard 內標記並產生輪替清單，尚未呼叫各服務商的撤銷 API
