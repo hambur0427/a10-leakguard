@@ -22,6 +22,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+from mcp_types.version import is_version_at_least
+
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -66,21 +69,80 @@ class Decision(BaseModel):
     decision: Literal["approve", "reject"] = Field(description="同意（approve）或拒絕（reject）")
 
 
-async def _ask_owner(ctx, kind, request_id, message):
-    """在 Duet 裡跳出確認視窗，讓使用者自己選同意或拒絕。"""
-    if not os.environ.get("LEAKGUARD_OWNER_TOKEN"):
-        return {"decided": False, "note": "waiting for the owner to decide on the LeakGuard page"}
-    try:
-        answer = await ctx.elicit(message, Decision)
-    except Exception:  # noqa: BLE001 - client 不支援確認視窗
-        return {"decided": False, "note": "this client cannot show a confirmation prompt; "
-                                          "the owner must decide on the LeakGuard page"}
-    if answer.action == "cancel":
+NOT_SUPPORTED = {"decided": False, "note": "this client cannot show a confirmation prompt; "
+                                           "the owner must decide on the LeakGuard page"}
+NO_OWNER = {"decided": False, "note": "waiting for the owner to decide on the LeakGuard page"}
+DECISION_SCHEMA = {"type": "object", "required": ["decision"], "properties": {
+    "decision": {"type": "string", "enum": ["approve", "reject"], "description": "同意（approve）或拒絕（reject）"}}}
+INPUT_REQUIRED_VERSION = "2026-07-28"   # 新版協定：用「需要輸入」結果取代 server 主動發問
+
+
+def _new_protocol(ctx):
+    version = ctx.protocol_version
+    return version is not None and is_version_at_least(version, INPUT_REQUIRED_VERSION)
+
+
+def _can_prompt(ctx):
+    caps = ctx.client_capabilities
+    return caps is None or caps.elicitation is not None
+
+
+def _apply(kind, request_id, action, data):
+    """依使用者在確認視窗的選擇，用 owner token 告訴 LeakGuard。"""
+    if action == "cancel":
         return {"decided": False, "note": "the user closed the prompt; the request is still pending"}
-    decision = answer.data.decision if answer.action == "accept" else "reject"
+    decision = (data or {}).get("decision") if action == "accept" else "reject"
+    if decision not in ("approve", "reject"):
+        return {"decided": False, "note": "no decision was given; the request is still pending"}
     result = _call("POST", f"/api/owner/approvals/{kind}/{int(request_id)}", {"decision": decision},
                    token_env="LEAKGUARD_OWNER_TOKEN")
     return {"decided": True, "decision": decision, "result": result}
+
+
+def _prompt_request(message):
+    return ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=DECISION_SCHEMA))
+
+
+def _resumed(ctx):
+    """新版協定的第二輪：回傳 (之前存的狀態, 使用者的回覆)，第一輪回傳 None。
+    狀態由 SDK 加密封存，client 改不了。"""
+    if not ctx.request_state or not ctx.input_responses:
+        return None
+    return json.loads(ctx.request_state), ctx.input_responses
+
+
+async def _ask_owner(ctx, kind, request_id, message):
+    """跳出確認視窗，讓使用者自己選同意或拒絕；新舊兩種協定都支援。"""
+    if not os.environ.get("LEAKGUARD_OWNER_TOKEN"):
+        return NO_OWNER
+    if not _can_prompt(ctx):
+        return NOT_SUPPORTED
+    if _new_protocol(ctx):
+        return InputRequiredResult(input_requests={"decision": _prompt_request(message)},
+                                   request_state=json.dumps({"kind": kind, "id": int(request_id)}))
+    try:
+        answer = await ctx.elicit(message, Decision)
+    except Exception:  # noqa: BLE001 - client 不支援確認視窗
+        return NOT_SUPPORTED
+    return _apply(kind, request_id, answer.action, answer.data.model_dump() if answer.action == "accept" else None)
+
+
+def _finish(ctx):
+    """新版協定第二輪：直接套用使用者的選擇，不再重新建立申請。"""
+    resumed = _resumed(ctx)
+    if resumed is None:
+        return None
+    state, responses = resumed
+    answer = responses.get("decision")
+    if answer is None:
+        return {"request_id": state["id"], **NOT_SUPPORTED}
+    return {"request_id": state["id"], **_apply(state["kind"], state["id"], answer.action, answer.content)}
+
+
+def _merge(request_id, decided, **extra):
+    if isinstance(decided, InputRequiredResult):
+        return decided
+    return {"request_id": request_id, **extra, **decided}
 
 
 def _revoke_prompt(alert, reason):
@@ -118,12 +180,15 @@ def report_leak(repo: str, type: str, severity: str, location: str = "", last4: 
 async def request_revoke(alert_id: int, reason: str, ctx: Context) -> dict:
     """Ask the repo owner to revoke the key in an alert. This does not revoke it by itself: the user
     sees a confirmation prompt (or decides on the LeakGuard page). Use get_revoke_request to check later."""
+    done = _finish(ctx)
+    if done is not None:
+        return done
     created = _call("POST", f"/api/agent/alerts/{int(alert_id)}/revoke-requests", {"reason": reason})
     alert = _call("GET", f"/api/agent/alerts/{int(alert_id)}").get("alert", {"id": alert_id, "type": "?",
                                                                             "repo": "?", "severity": "?"})
     request_id = created["request"]["id"]
-    return {"request_id": request_id, "request": created["request"],
-            **await _ask_owner(ctx, "revoke", request_id, _revoke_prompt(alert, reason))}
+    return _merge(request_id, await _ask_owner(ctx, "revoke", request_id, _revoke_prompt(alert, reason)),
+                  request=created["request"])
 
 
 @server.tool()
@@ -149,12 +214,14 @@ async def call_service(service: str, method: str, path: str, ctx: Context, body:
     payload = {"service": service, "method": method, "path": path, "reason": reason}
     if body is not None:
         payload["body"] = body
+    done = _finish(ctx)
+    if done is not None:
+        return done
     out = _call("POST", "/api/agent/proxy", payload)
     if not out.get("pending"):
         return out
-    decided = await _ask_owner(ctx, "proxy", out["request_id"],
-                               _proxy_prompt(service, method, path, reason, body))
-    return {"request_id": out["request_id"], **decided}
+    decided = await _ask_owner(ctx, "proxy", out["request_id"], _proxy_prompt(service, method, path, reason, body))
+    return _merge(out["request_id"], decided)
 
 
 @server.tool()
@@ -165,19 +232,40 @@ def get_proxy_request(request_id: int) -> dict:
 
 @server.tool()
 async def review_approvals(ctx: Context) -> dict:
-    """Show the user every request that is waiting for their approval, one confirmation prompt at a time.
+    """Show the user every request that is waiting for their approval, as confirmation prompts.
     The user decides each one; you only report the results."""
+    resumed = _resumed(ctx)
+    if resumed is not None:                       # 新版協定第二輪：一次套用所有回覆
+        state, responses = resumed
+        results = []
+        for key, item in state["items"].items():
+            answer = responses.get(key)
+            decided = _apply(item["kind"], item["id"], answer.action, answer.content) if answer else NOT_SUPPORTED
+            results.append({"kind": item["kind"], "request_id": item["id"], **decided})
+        return {"pending": len(results), "results": results}
     pending = _call("GET", "/api/owner/approvals", token_env="LEAKGUARD_OWNER_TOKEN")
-    results = []
+    if not pending:
+        return {"pending": 0, "results": []}
+    if not _can_prompt(ctx):
+        return {"pending": len(pending), "results": [], **NOT_SUPPORTED}
+    messages = {}
     for item in pending:
         if item["kind"] == "revoke":
             alert = {"id": item["alert_id"], "type": item["type"], "repo": item["repo"], "severity": item["severity"]}
             message = _revoke_prompt(alert, item["reason"])
         else:
             message = _proxy_prompt(item["service"], item["method"], item["path"], item["reason"])
-        decided = await _ask_owner(ctx, item["kind"], item["id"], f"[{item['agent']}] " + message)
+        messages[f"{item['kind']}-{item['id']}"] = (item, f"[{item['agent']}] " + message)
+    if _new_protocol(ctx):                        # 新版協定第一輪：一次列出所有確認視窗
+        return InputRequiredResult(
+            input_requests={key: _prompt_request(msg) for key, (_, msg) in messages.items()},
+            request_state=json.dumps({"items": {key: {"kind": it["kind"], "id": it["id"]}
+                                                for key, (it, _) in messages.items()}}))
+    results = []
+    for item, message in messages.values():
+        decided = await _ask_owner(ctx, item["kind"], item["id"], message)
         results.append({"kind": item["kind"], "request_id": item["id"], **decided})
-        if not decided["decided"] and "cannot show" in decided.get("note", ""):
+        if decided is NOT_SUPPORTED:
             break
     return {"pending": len(pending), "results": results}
 

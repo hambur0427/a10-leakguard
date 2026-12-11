@@ -82,6 +82,10 @@ agent →（自己的 agent token）→ POST /api/agent/proxy → LeakGuard 檢�
 - **稽核**：每次轉送記錄 agent、服務、方法、路徑（不含查詢字串）、狀態碼、耗時；不記 key 與內容。上游若把 key 原樣回傳，會被換成 `[REDACTED]`。
 - **開關**：`agent_proxy` 關閉時整個代理回 404。
 
+## 給 Duet 用（網路版 connector）
+
+`mcp_http.py` 提供同一組工具的 HTTP 版本，並用 OAuth 登入。設定步驟見 [DUET_CONNECTOR.md](DUET_CONNECTOR.md)。
+
 ## 在 Duet 裡同意或拒絕
 
 需要核准的申請（撤銷、付款、刪除）除了在網頁按，也可以直接在 Duet 裡決定：
