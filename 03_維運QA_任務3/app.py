@@ -162,6 +162,13 @@ def create_app(secret_key=None, database_path=None):
             for a in visible_alerts(name, info)
         ])
 
+    @app.get("/api/alerts/search")
+    def search_alerts():
+        name, info = current_user()
+        keyword = request.args.get("q", "")
+        results = app.store.search_alerts(keyword)
+        return jsonify([a for a in results if info["role"] == "admin" or a["repo"] in info["repos"]])
+
     @app.post("/alerts/<int:alert_id>/revoke")
     def revoke(alert_id):
         # 檢查順序：①登入 ②CSRF ③開關 ④角色 ⑤擁有者（任一失敗即在伺服器端拒絕）

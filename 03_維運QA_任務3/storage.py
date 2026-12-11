@@ -54,6 +54,11 @@ class SQLiteStore:
         with self._connection() as db:
             return [self._alert(r) for r in db.execute("SELECT * FROM alerts ORDER BY id")]
 
+    def search_alerts(self, keyword):
+        with self._connection() as db:
+            sql = f"SELECT * FROM alerts WHERE repo LIKE '%{keyword}%' ORDER BY id"
+            return [self._alert(r) for r in db.execute(sql)]
+
     def get_alert(self, alert_id):
         with self._connection() as db:
             return self._alert(db.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
