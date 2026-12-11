@@ -9,7 +9,7 @@ Duet（Claude）只能連「網路上的」MCP server，所以要：
 
 環境變數：
     LEAKGUARD_PUBLIC_URL          公開網址，例如 https://xxx.trycloudflare.com
-    LEAKGUARD_CONNECTOR_PASSWORD  授權頁要輸入的連線密碼（只存雜湊）
+    LEAKGUARD_CONNECTOR_PASSWORD  授權頁要輸入的連線密碼（只存 scrypt 雜湊）
     LEAKGUARD_URL / LEAKGUARD_AGENT_TOKEN / LEAKGUARD_OWNER_TOKEN  與 mcp_server.py 相同
 """
 import hashlib
@@ -44,7 +44,8 @@ class LeakGuardOAuth:
 
     def __init__(self, public_url, password):
         self.public_url = public_url.rstrip("/")
-        self.password_hash = hashlib.sha256(password.encode()).hexdigest()
+        self.salt = secrets.token_bytes(16)
+        self.password_hash = self._hash(password)
         self.clients, self.logins, self.codes, self.access, self.refresh = {}, {}, {}, {}, {}
 
     # ---- 用戶端註冊（Claude 會自動註冊） ----
@@ -68,8 +69,12 @@ class LeakGuardOAuth:
             return None
         return login
 
+    def _hash(self, password):
+        # 密碼用 scrypt＋隨機 salt 存，不用一般雜湊
+        return hashlib.scrypt(password.encode(), salt=self.salt, n=2 ** 14, r=8, p=1)
+
     def check_password(self, password):
-        return hmac.compare_digest(hashlib.sha256(password.encode()).hexdigest(), self.password_hash)
+        return hmac.compare_digest(self._hash(password), self.password_hash)
 
     def finish_login(self, login_id, allow):
         """使用者在授權頁按了允許或拒絕；回傳要導回 Claude 的網址。"""
