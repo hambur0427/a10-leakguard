@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}告警 · LeakGuard{% endblock %}
+{% block content %}
+{% set open_alerts = alerts | selectattr('status', 'equalto', 'open') | list %}
+{% set high_open = open_alerts | selectattr('severity', 'equalto', 'high') | list %}
+{% set waiting = (pending | length) + (proxy_pending | length) %}
+{% set suspended = agent_status.values() | selectattr('suspended') | list %}
+
+<h1>外洩金鑰告警</h1>
+<p class="lead">
+  一鍵撤銷 <span class="{{ 'on' if revoke_on else 'off' }}">{{ 'ON' if revoke_on else 'OFF' }}</span>
+  · 分級通知 <span class="{{ 'on' if notify_on else 'off' }}">{{ 'ON' if notify_on else 'OFF' }}</span>
+</p>
+
+<section class="stats" aria-label="摘要">
+  <div class="card stat"><div class="label">未處理告警</div><div class="value">{{ open_alerts | length }}</div></div>
+  <div class="card stat {{ 'attn' if high_open }}"><div class="label">高風險未處理</div><div class="value">{{ high_open | length }}</div></div>
+  <div class="card stat {{ 'attn' if waiting }}"><div class="label">待你核准</div><div class="value">{{ waiting }}</div></div>
+  <div class="card stat"><div class="label">Agent 運作中</div><div class="value">{{ (agents | length) - (suspended | length) }}<span class="muted small"> / {{ agents | length }}</span></div></div>
+</section>
+
+<div class="grid">
+  <div class="stack">
+    {% if waiting %}
+    <section class="card" aria-labelledby="approvals-h">
+      <div class="card-head"><h2 id="approvals-h">待你核准</h2><span class="muted small hide-sm">也可以在 Duet 裡直接回覆同意或拒絕</span></div>
+      <div class="card-body">
+        {% if pending %}
+        <h3>待核准的撤銷申請</h3>
+        {% for r in pending %}{% set a = alert_map.get(r.alert_id) %}
+        <div class="req">
+          <div class="req-main">
+            <div class="req-title">撤銷 #{{ r.alert_id }}{% if a %}：{{ a.type }}（{{ a.repo }}）{% endif %}</div>
+            <div class="req-meta">{{ r.agent }} 提出 · 理由：{{ r.reason }}</div>
+          </div>
+          <div class="actions">
+            <form class="inline" method="post" action="/revoke-requests/{{ r.id }}/reject" data-ajax data-done="已拒絕">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
+            <form class="inline" method="post" action="/revoke-requests/{{ r.id }}/approve" data-ajax data-done="已撤銷">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">核准並撤銷</button></form>
+          </div>
+        </div>
+        {% endfor %}
+        {% endif %}
+        {% if proxy_pending %}
+        <h3>待核准的代理請求</h3>
+        {% for r in proxy_pending %}
+        <div class="req">
+          <div class="req-main">
+            <div class="req-title"><code>{{ r.method }} {{ r.path }}</code> <span class="muted small">via {{ r.service }}</span></div>
+            <div class="req-meta">{{ r.agent }} 想用你的服務金鑰 · 理由：{{ r.reason }}</div>
+          </div>
+          <div class="actions">
+            <form class="inline" method="post" action="/proxy-requests/{{ r.id }}/reject" data-ajax data-done="已拒絕">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
+            <form class="inline" method="post" action="/proxy-requests/{{ r.id }}/approve" data-ajax data-done="已核准並送出">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">核准並執行</button></form>
+          </div>
+        </div>
+        {% endfor %}
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="card" aria-labelledby="alerts-h">
+      <div class="card-head"><h2 id="alerts-h">告警</h2><span class="muted small">{{ alerts | length }} 筆</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th class="hide-sm">#</th><th>Repo / 類型</th><th>嚴重度</th><th class="hide-sm">通知</th><th class="hide-sm">狀態</th><th></th></tr></thead>
+        <tbody>
+        {% for a in alerts %}
+        <tr class="{{ a.severity if notify_on else '' }}">
+          <td class="muted hide-sm">{{ a.id }}</td>
+          <td><div>{{ a.type }}</div><div class="muted small">{{ a.repo }}{% if a.location %} · {{ a.location }}{% endif %}</div></td>
+          <td><span class="badge {{ a.severity if notify_on else '' }}">{{ a.severity }}</span></td>
+          <td class="hide-sm muted small nowrap">{{ channels[a.id] }}</td>
+          <td class="hide-sm">{% if a.status == 'open' %}<span class="badge plain">未處理</span>{% else %}<span class="badge ok">已撤銷</span>{% endif %}</td>
+          <td style="text-align:right">
+          {% if revoke_on and a.repo in owned and a.status == 'open' %}
+            <form class="inline" method="post" action="/alerts/{{ a.id }}/revoke" data-ajax data-confirm="確定撤銷 #{{ a.id }}（{{ a.type }}）？">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" title="一鍵撤銷並產生輪替清單" aria-label="一鍵撤銷並產生輪替清單">一鍵撤銷</button>
+            </form>
+          {% elif a.status == 'open' %}<span class="muted small">手動處理</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+  </div>
+
+  <aside class="stack">
+    {% if role in ('repo_owner', 'admin') %}
+    <section class="card" aria-labelledby="agents-h">
+      <div class="card-head"><h2 id="agents-h">Agent 狀態</h2></div>
+      <div class="card-body"><ul class="list">
+        {% for ag in agents %}{% set st = agent_status.get(ag) %}
+        <li class="row-between">
+          <div>
+            <div>{{ ag }}</div>
+            {% if st and st.suspended %}<span class="badge high">已暫停</span> <span class="muted small">{{ st.reason }}</span>
+            {% else %}<span class="badge ok">運作中</span>{% endif %}
+          </div>
+          {% if not (st and st.suspended) %}
+          <form class="inline" method="post" action="/admin/agents/{{ ag }}/suspend" data-ajax data-done="已暫停 {{ ag }}" data-confirm="確定暫停 {{ ag }}？暫停後它的所有請求都會被拒絕。">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">緊急停止</button></form>
+          {% elif role == 'admin' %}
+          <form class="inline" method="post" action="/admin/agents/{{ ag }}/resume" data-ajax data-done="已恢復 {{ ag }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><button>恢復</button></form>
+          {% else %}<span class="muted small">需 admin 恢復</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul></div>
+    </section>
+    {% endif %}
+
+    <section class="card" aria-labelledby="inbox-h">
+      <div class="card-head"><h2 id="inbox-h">通知</h2></div>
+      <div class="card-body">
+        {% if inbox %}<ul class="list">
+          {% for n in inbox[:6] %}<li><div class="small">{{ n.message }}</div><div class="muted small">{{ n.created_at[:16] | replace('T', ' ') }}</div></li>{% endfor %}
+        </ul>{% else %}<p class="empty">目前沒有通知</p>{% endif %}
+      </div>
+    </section>
+  </aside>
+</div>
+
+<dialog id="checklist">
+  <div class="d-head"><h2>已撤銷，接著完成輪替</h2></div>
+  <div class="d-body"><ol id="checklist-items"></ol></div>
+  <div class="d-foot"><button class="primary" onclick="location.reload()">完成</button></div>
+</dialog>
+<div class="toast" id="toast" role="status"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CSRF = {{ csrf | tojson }};
+const ERRORS = {401: "請重新登入", 403: "沒有權限", 404: "功能未開啟或項目不存在", 409: "這一筆已經處理過了", 502: "外部服務沒有回應", 503: "這個服務沒有設定金鑰"};
+const toast = (text, err) => {
+  const t = document.getElementById("toast");
+  t.textContent = text; t.className = "toast show" + (err ? " err" : "");
+  setTimeout(() => t.className = "toast", 2400);
+};
+document.querySelectorAll("form[data-ajax]").forEach(form => form.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (form.dataset.confirm && !confirm(form.dataset.confirm)) return;
+  const btn = form.querySelector("button"); btn.disabled = true;
+  const res = await fetch(form.action, {method: "POST", headers: {"X-CSRF-Token": CSRF}});
+  if (!res.ok) { toast(ERRORS[res.status] || "發生錯誤（" + res.status + "）", true); btn.disabled = false; return; }
+  const data = await res.json().catch(() => ({}));
+  if (data.checklist) {
+    const ol = document.getElementById("checklist-items");
+    ol.replaceChildren(...data.checklist.map(s => Object.assign(document.createElement("li"), {textContent: s.replace(/^\d+\.\s*/, "")})));
+    document.getElementById("checklist").showModal();
+  } else { toast(form.dataset.done || "已完成"); setTimeout(() => location.reload(), 700); }
+}));
+// 在 Duet 或其他地方做了決定時，頁面自動更新
+let lastId = {{ (inbox[0].id if inbox else 0) | tojson }};
+setInterval(async () => {
+  if (document.querySelector("dialog[open]")) return;
+  const res = await fetch("/api/inbox"); if (!res.ok) return;
+  const items = await res.json();
+  if ((items[0] ? items[0].id : 0) !== lastId) location.reload();
+}, 8000);
+</script>
+{% endblock %}

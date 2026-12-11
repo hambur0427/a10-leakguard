@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}LeakGuard{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --card: #fff; --line: #e4e7ec; --ink: #101828; --sub: #667085;
+      --primary: #101828; --danger: #b42318; --ok: #067647;
+      --red-bg: #fef3f2; --red: #b42318; --amber-bg: #fffaeb; --amber: #b54708;
+      --blue-bg: #f0f4ff; --blue: #3538cd; --green-bg: #ecfdf3; --gray-bg: #f2f4f7;
+      color-scheme: light;
+      font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+      color: var(--ink); background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-size: 15px; line-height: 1.55; }
+    a { color: inherit; }
+    .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+    .topbar-in { max-width: 1160px; margin: 0 auto; padding: 14px 28px; display: flex; align-items: center; gap: 28px; }
+    .brand { font-weight: 700; font-size: 18px; letter-spacing: .01em; display: flex; align-items: center; gap: 10px; text-decoration: none; }
+    .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--ink); color: #fff; display: grid; place-items: center; font-size: 14px; }
+    .nav { display: flex; gap: 6px; }
+    .nav a { text-decoration: none; color: var(--sub); padding: 6px 12px; border-radius: 8px; }
+    .nav a.active, .nav a:hover { color: var(--ink); background: var(--gray-bg); }
+    .who { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--sub); font-size: 14px; }
+    .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--gray-bg); display: grid; place-items: center; font-weight: 700; color: var(--ink); text-transform: uppercase; }
+    main { max-width: 1160px; margin: 0 auto; padding: 32px 28px 64px; }
+    h1 { font-size: 26px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 0; }
+    h3 { font-size: 13px; color: var(--sub); font-weight: 600; margin: 18px 0 8px; letter-spacing: .02em; }
+    .lead { color: var(--sub); margin: 0 0 24px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+    .card-body { padding: 4px 20px 16px; }
+    .muted { color: var(--sub); }
+    .small { font-size: 13px; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+    .stat { padding: 16px 20px; }
+    .stat .label { color: var(--sub); font-size: 13px; }
+    .stat .value { font-size: 28px; font-weight: 700; margin-top: 2px; }
+    .stat.attn .value { color: var(--danger); }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+    .stack { display: grid; gap: 24px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 12px 20px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    td.nowrap { white-space: nowrap; }
+    thead th { font-size: 12px; white-space: nowrap; color: var(--sub); font-weight: 600; background: #fafbfc; }
+    tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--gray-bg); color: var(--sub); white-space: nowrap; }
+    .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .badge.high { background: var(--red-bg); color: var(--red); }
+    .badge.medium { background: var(--amber-bg); color: var(--amber); }
+    .badge.low { background: var(--blue-bg); color: var(--blue); }
+    .badge.ok { background: var(--green-bg); color: var(--ok); }
+    .badge.plain::before { display: none; }
+    .on { color: var(--ok); font-weight: 700; }
+    .off { color: var(--danger); font-weight: 700; }
+    button, .btn { font: inherit; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1px solid var(--line); background: var(--card); color: var(--ink); white-space: nowrap; }
+    button:hover { background: var(--gray-bg); }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.primary:hover { background: #344054; }
+    button.danger { color: var(--danger); border-color: #fecdca; }
+    button.danger:hover { background: var(--red-bg); }
+    button:disabled { opacity: .5; cursor: default; }
+    form.inline { display: inline; }
+    .table-wrap { overflow-x: auto; }
+    .grid > *, .stack > * { min-width: 0; }
+    .actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .req { display: flex; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
+    .req:last-child { border-bottom: 0; }
+    .req-main { flex: 1; min-width: 0; }
+    .req-title { font-weight: 600; }
+    .req-meta { color: var(--sub); font-size: 13px; margin-top: 2px; }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: var(--gray-bg); padding: 1px 6px; border-radius: 5px; }
+    .list { list-style: none; margin: 0; padding: 0; }
+    .list li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .list li:last-child { border-bottom: 0; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .empty { color: var(--sub); padding: 16px 0 4px; }
+    .toast { position: fixed; right: 24px; bottom: 24px; background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 14px; opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    .toast.err { background: var(--danger); }
+    dialog { border: 0; border-radius: 14px; padding: 0; width: min(520px, 92vw); box-shadow: 0 20px 50px rgba(16, 24, 40, .25); }
+    dialog::backdrop { background: rgba(16, 24, 40, .4); }
+    dialog .d-head { padding: 20px 24px 8px; }
+    dialog .d-body { padding: 0 24px 8px; }
+    dialog .d-foot { padding: 16px 24px 20px; display: flex; justify-content: flex-end; }
+    dialog ol { padding-left: 20px; margin: 8px 0; }
+    dialog li { margin: 6px 0; }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .topbar-in, main { padding-left: 16px; padding-right: 16px; }
+      th, td { padding: 10px 12px; }
+      .hide-sm { display: none; }
+      .req { flex-direction: column; align-items: stretch; }
+    }
+  </style>
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header class="topbar"><div class="topbar-in">
+  <a class="brand" href="/alerts"><span class="brand-mark">L</span>LeakGuard</a>
+  <nav class="nav" aria-label="主選單">
+    <a href="/alerts" class="{{ 'active' if nav == 'alerts' else '' }}">告警</a>
+    {% if role == 'admin' %}<a href="/admin/dashboard" class="{{ 'active' if nav == 'dashboard' else '' }}">儀表板</a>{% endif %}
+  </nav>
+  <div class="who"><span class="hide-sm">{{ user }} · {{ role }}</span><span class="avatar">{{ user[:1] }}</span></div>
+</div></header>
+<main>
+{% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

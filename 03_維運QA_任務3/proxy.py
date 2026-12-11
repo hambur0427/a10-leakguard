@@ -212,6 +212,9 @@ def register_proxy(app, users, log, current_agent, notify_users, current_user, c
     def decide(request_id, approve):
         name, info = current_user()
         check_csrf()
+        return jsonify(decide_as(name, info, request_id, approve, via="web"))
+
+    def decide_as(name, info, request_id, approve, via):
         req = app.store.get_proxy_request(request_id)
         if req is None or req["service"] not in SERVICES:
             abort(404)
@@ -229,15 +232,17 @@ def register_proxy(app, users, log, current_agent, notify_users, current_user, c
         except RequestNotPending:
             abort(409)
         log(name, "proxy_request_" + req["status"], agent=req["agent"], service=req["service"],
-            method=req["method"], path=req["path"].split("?", 1)[0], request=request_id)
+            method=req["method"], path=req["path"].split("?", 1)[0], request=request_id, via=via)
         result = None
         if approve:
             result = forward(req["agent"], req["service"], req["method"], req["path"], req.get("body"))
             app.store.finish_proxy_request(request_id, result["status"], result["body"])
+        where = "（在 Duet 中）" if via == "mcp" else ""
         notify_users(owners_of(req["service"]), "proxy_request_" + req["status"],
-                     f"{name} {'核准' if approve else '拒絕'}了 {req['agent']} 的 {req['method']} "
+                     f"{name}{where}{'核准' if approve else '拒絕'}了 {req['agent']} 的 {req['method']} "
                      f"{req['path'].split('?', 1)[0]}", request_id=request_id)
-        return jsonify(ok=True, status=req["status"], upstream_status=result and result["status"])
+        return {"ok": True, "status": req["status"], "upstream_status": result and result["status"],
+                "result": result}
 
     @app.post("/proxy-requests/<int:request_id>/approve")
     def approve_proxy(request_id):
@@ -277,4 +282,4 @@ def register_proxy(app, users, log, current_agent, notify_users, current_user, c
         return [r for r in app.store.list_proxy_requests("pending")
                 if r["service"] in SERVICES and (info["role"] == "admin" or SERVICES[r["service"]]["owner"] == name)]
 
-    return pending_for
+    return pending_for, decide_as
