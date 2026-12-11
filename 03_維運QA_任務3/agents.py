@@ -77,6 +77,8 @@ def register_agent_api(app, users, log, rotation_checklist):
         digest = hashlib.sha256(header[len("Bearer "):].encode()).hexdigest()
         for name, expected in hashed_tokens.items():
             if hmac.compare_digest(digest, expected):
+                if app.store.is_suspended(name):
+                    abort(403)  # 被暫停的 agent 什麼都不能做
                 return name, AGENTS[name]
         abort(401)
 
@@ -84,13 +86,15 @@ def register_agent_api(app, users, log, rotation_checklist):
         owners = [u for u, info in users.items() if info["role"] == "repo_owner" and repo in info["repos"]]
         return owners or [u for u, info in users.items() if info["role"] == "admin"]
 
-    def notify(repo, kind, message, alert_id=None, request_id=None):
-        recipients = owners_of(repo)
+    def notify_users(recipients, kind, message, alert_id=None, request_id=None, repo=None):
         app.store.add_notifications(recipients, kind, message, now().isoformat(),
                                     alert_id=alert_id, request_id=request_id)
         app.notify_hook(app.config.get("NOTIFY_WEBHOOK_URL"),
                         {"text": f"[LeakGuard] {message}", "kind": kind, "repo": repo,
                          "alert": alert_id, "request": request_id, "recipients": recipients})
+
+    def notify(repo, kind, message, alert_id=None, request_id=None):
+        notify_users(owners_of(repo), kind, message, alert_id=alert_id, request_id=request_id, repo=repo)
 
     def scoped_alert(agent, scope, alert_id):
         alert = app.store.get_alert(alert_id)
@@ -176,4 +180,4 @@ def register_agent_api(app, users, log, rotation_checklist):
             abort(404)
         return jsonify(request=req)
 
-    return notify
+    return notify, notify_users, current_agent

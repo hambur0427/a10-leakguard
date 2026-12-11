@@ -56,6 +56,16 @@ class SQLiteStore:
                 id INTEGER PRIMARY KEY, recipient TEXT NOT NULL, kind TEXT NOT NULL,
                 alert_id INTEGER, request_id INTEGER, message TEXT NOT NULL,
                 created_at TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS agent_status (
+                agent TEXT PRIMARY KEY, suspended INTEGER NOT NULL, reason TEXT,
+                changed_by TEXT, changed_at TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS proxy_events (
+                id INTEGER PRIMARY KEY, agent TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS proxy_requests (
+                id INTEGER PRIMARY KEY, agent TEXT NOT NULL, service TEXT NOT NULL,
+                method TEXT NOT NULL, path TEXT NOT NULL, body TEXT, reason TEXT,
+                status TEXT NOT NULL, created_at TEXT NOT NULL, decided_by TEXT, decided_at TEXT,
+                upstream_status INTEGER, response TEXT)""")
             if db.execute("SELECT 1 FROM alerts LIMIT 1").fetchone() is None:
                 db.executemany(
                     """INSERT INTO alerts (id, repo, type, severity, status, created_at)
@@ -202,6 +212,80 @@ class SQLiteStore:
         with self._connection() as db:
             return [self._request(r) for r in db.execute(
                 "SELECT * FROM notifications WHERE recipient = ? ORDER BY id DESC", (recipient,))]
+
+    # ---- agent proxy ----------------------------------------------------------
+    def is_suspended(self, agent):
+        with self._connection() as db:
+            row = db.execute("SELECT suspended FROM agent_status WHERE agent = ?", (agent,)).fetchone()
+            return bool(row and row["suspended"])
+
+    def agent_statuses(self):
+        with self._connection() as db:
+            return {r["agent"]: self._request(r) for r in db.execute("SELECT * FROM agent_status")}
+
+    def set_suspended(self, agent, suspended, by, reason, at):
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO agent_status (agent, suspended, reason, changed_by, changed_at)
+                          VALUES (?, ?, ?, ?, ?)
+                          ON CONFLICT(agent) DO UPDATE SET suspended = excluded.suspended,
+                          reason = excluded.reason, changed_by = excluded.changed_by,
+                          changed_at = excluded.changed_at""",
+                       (agent, int(suspended), reason, by, at))
+            self._insert_audit(db, {"time": at, "user": by, "action": "agent_suspended" if suspended
+                                    else "agent_resumed", "agent": agent, "reason": reason})
+
+    def record_event(self, agent, kind, at):
+        with self._connection() as db:
+            db.execute("INSERT INTO proxy_events (agent, kind, at) VALUES (?, ?, ?)", (agent, kind, at))
+
+    def count_events(self, agent, kinds, since):
+        marks = ",".join("?" for _ in kinds)
+        with self._connection() as db:
+            return db.execute(f"SELECT COUNT(*) FROM proxy_events WHERE agent = ? AND kind IN ({marks}) AND at >= ?",
+                              (agent, *kinds, since)).fetchone()[0]
+
+    def create_proxy_request(self, agent, service, method, path, body, reason, created_at):
+        with self._connection() as db:
+            cur = db.execute("""INSERT INTO proxy_requests (agent, service, method, path, body, reason,
+                                status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)""",
+                             (agent, service, method, path, body, reason, created_at))
+            return self._request(db.execute("SELECT * FROM proxy_requests WHERE id = ?",
+                                            (cur.lastrowid,)).fetchone())
+
+    def get_proxy_request(self, request_id):
+        with self._connection() as db:
+            return self._request(db.execute("SELECT * FROM proxy_requests WHERE id = ?",
+                                            (request_id,)).fetchone())
+
+    def list_proxy_requests(self, status=None):
+        with self._connection() as db:
+            if status is None:
+                rows = db.execute("SELECT * FROM proxy_requests ORDER BY id")
+            else:
+                rows = db.execute("SELECT * FROM proxy_requests WHERE status = ? ORDER BY id", (status,))
+            return [self._request(r) for r in rows]
+
+    def claim_proxy_request(self, request_id, user, approve, at):
+        """把 pending 改成 approved/rejected；同一筆只會成功一次（避免重複執行）。"""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            req = self._request(db.execute("SELECT * FROM proxy_requests WHERE id = ?",
+                                           (request_id,)).fetchone())
+            if req is None:
+                raise RequestNotFound(request_id)
+            if req["status"] != "pending":
+                raise RequestNotPending(request_id)
+            status = "approved" if approve else "rejected"
+            db.execute("UPDATE proxy_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+                       (status, user, at, request_id))
+            req.update(status=status, decided_by=user, decided_at=at)
+            return req
+
+    def finish_proxy_request(self, request_id, upstream_status, response):
+        with self._connection() as db:
+            db.execute("UPDATE proxy_requests SET upstream_status = ?, response = ?, body = NULL WHERE id = ?",
+                       (upstream_status, response, request_id))
 
     @staticmethod
     def _insert_audit(db, entry):

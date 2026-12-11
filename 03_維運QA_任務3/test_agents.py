@@ -254,9 +254,10 @@ def mcp(app, monkeypatch):
     return call
 
 
-def test_mcp_lists_the_five_tools():
+def test_mcp_lists_the_tools():
     names = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
-    assert names == {"list_alerts", "get_alert", "report_leak", "request_revoke", "get_revoke_request"}
+    assert names == {"list_alerts", "get_alert", "report_leak", "request_revoke", "get_revoke_request",
+                     "list_services", "call_service", "get_proxy_request"}
 
 
 def test_mcp_end_to_end_request_then_owner_approves(app, mcp):
