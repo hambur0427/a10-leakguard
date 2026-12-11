@@ -17,6 +17,7 @@ from flask import Flask, abort, jsonify, render_template_string, request, sessio
 import flags
 from agents import parse_agent_tokens, post_webhook, register_agent_api
 from dashboard import register_dashboard
+from proxy import POLICIES, http_forward, register_proxy, service_keys_from_env
 from storage import SQLiteStore, AlertNotFound, AlreadyRevoked, RequestNotFound, RequestNotPending
 
 # ---- 示範資料 ----------------------------------------------------------
@@ -95,6 +96,39 @@ PAGE = """
 <p>登入：<b>{{ user }}</b>（{{ role }}）｜
  one_click_revoke：<span class="{{ 'on' if revoke_on else 'off' }}">{{ 'ON' if revoke_on else 'OFF' }}</span>｜
  severity_notify：<span class="{{ 'on' if notify_on else 'off' }}">{{ 'ON' if notify_on else 'OFF' }}</span></p>
+{% if proxy_pending %}
+<h2>待核准的代理請求（agent 想用你的服務金鑰）</h2>
+<table>
+<tr><th>申請</th><th>Agent</th><th>服務</th><th>請求</th><th>理由</th><th>操作</th></tr>
+{% for r in proxy_pending %}
+<tr><td>{{ r.id }}</td><td>{{ r.agent }}</td><td>{{ r.service }}</td><td>{{ r.method }} {{ r.path }}</td><td>{{ r.reason }}</td>
+ <td>
+  <form method="post" action="/proxy-requests/{{ r.id }}/approve" style="display:inline">
+   <input type="hidden" name="csrf" value="{{ csrf }}"><button>核准並執行</button></form>
+  <form method="post" action="/proxy-requests/{{ r.id }}/reject" style="display:inline">
+   <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
+ </td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% if role in ('repo_owner', 'admin') %}
+<h2>Agent 狀態</h2>
+<table>
+<tr><th>Agent</th><th>狀態</th><th>操作</th></tr>
+{% for ag in agents %}
+{% set st = agent_status.get(ag) %}
+<tr><td>{{ ag }}</td>
+ <td>{% if st and st.suspended %}<span class="off">已暫停</span>（{{ st.reason }}）{% else %}<span class="on">運作中</span>{% endif %}</td>
+ <td>
+ {% if not (st and st.suspended) %}
+  <form method="post" action="/admin/agents/{{ ag }}/suspend"><input type="hidden" name="csrf" value="{{ csrf }}"><button>緊急停止</button></form>
+ {% elif role == 'admin' %}
+  <form method="post" action="/admin/agents/{{ ag }}/resume"><input type="hidden" name="csrf" value="{{ csrf }}"><button>恢復</button></form>
+ {% else %}需 admin 恢復{% endif %}
+ </td></tr>
+{% endfor %}
+</table>
+{% endif %}
 <h2>告警</h2>
 <table>
 <tr><th>#</th><th>Repo</th><th>類型</th><th>嚴重度</th><th>通知管道</th><th>狀態</th><th>操作</th></tr>
@@ -114,7 +148,8 @@ PAGE = """
 """
 
 
-def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None):
+def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None,
+               service_keys=None, forwarder=None):
     app = Flask(__name__)
     key = secret_key or os.environ.get("SECRET_KEY")
     if not key:
@@ -134,6 +169,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         agent_tokens if agent_tokens is not None else os.environ.get("LEAKGUARD_AGENT_TOKENS"))
     app.config["NOTIFY_WEBHOOK_URL"] = os.environ.get("LEAKGUARD_NOTIFY_WEBHOOK")
     app.notify_hook = notify_hook or post_webhook
+    # 代理用的真 key：只從環境變數（或測試參數）讀入，不會出現在任何回應裡
+    app.config["SERVICE_KEYS"] = service_keys if service_keys is not None else service_keys_from_env()
+    app.http_forward = forwarder or http_forward
 
     # ---- 輔助函式 -------------------------------------------------------
     def current_user():
@@ -182,6 +220,8 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             user=name, role=info["role"], alerts=items, owned=owned,
             revoke_on=revoke_on, notify_on=notify_on, csrf=session["csrf"],
             inbox=app.store.get_notifications(name), pending=pending,
+            proxy_pending=proxy_pending_for(name, info) if info["role"] in ("repo_owner", "admin") else [],
+            agents=sorted(POLICIES), agent_status=app.store.agent_statuses(),
             channels={a["id"]: channel_for(a["severity"], notify_on) for a in items},
         )
 
@@ -304,7 +344,8 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             abort(403)
         return jsonify(app.store.get_audit())
 
-    notify = register_agent_api(app, USERS, log, rotation_checklist)
+    notify, notify_users, current_agent = register_agent_api(app, USERS, log, rotation_checklist)
+    proxy_pending_for = register_proxy(app, USERS, log, current_agent, notify_users, current_user, check_csrf)
     register_dashboard(app, current_user)
     return app
 

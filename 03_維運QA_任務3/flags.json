@@ -12,5 +12,12 @@
     "type": "experiment",
     "owner": "維運/QA",
     "expires": "2026-12-15"
+  },
+  "agent_proxy": {
+    "enabled": true,
+    "rollout": 100,
+    "type": "release",
+    "owner": "開發",
+    "expires": "2027-03-31"
   }
 }

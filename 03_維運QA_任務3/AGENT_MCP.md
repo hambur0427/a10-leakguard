@@ -57,8 +57,36 @@ Claude Code 範例（`.mcp.json`，token 用環境變數帶入，不要寫進檔
 }
 ```
 
+## 憑證代理：agent 不持有真正的 key
+
+agent 要呼叫外部服務（例如付款、雲端 API）時，不拿真 key，而是請 LeakGuard 代為轉送：
+
+```
+agent →（自己的 agent token）→ POST /api/agent/proxy → LeakGuard 檢查政策、補上真 key、寫稽核 → 外部服務
+```
+
+| MCP 工具 | API | 說明 |
+|---|---|---|
+| `list_services` | `GET /api/agent/services` | 這個 agent 能用哪些服務、哪些請求可直接送、哪些要核准 |
+| `call_service` | `POST /api/agent/proxy` | 透過 LeakGuard 呼叫外部服務；回應裡不會出現 key |
+| `get_proxy_request` | `GET /api/agent/proxy-requests/<id>` | 查詢要核准的請求結果 |
+
+- **服務登記**（`proxy.py` 的 `SERVICES`）：上游網址、驗證 header、服務 owner。agent 只能給「服務名稱 + 路徑」，不能指定網址。
+- **真 key**：只從環境變數 `LEAKGUARD_KEY_<服務名稱大寫>` 讀入，例如 `LEAKGUARD_KEY_DEMO_API`。換 key 只要在 LeakGuard 換一次，所有 agent 都不用改。
+- **政策**（`POLICIES`）：每個 agent、每個服務各自設定
+  - `allow`：直接轉送（例如 `GET /v1/*`）
+  - `approve`：先通知服務 owner，核准後才送出（例如付款、刪除）
+  - 其餘一律拒絕；`rate_per_minute` 為每分鐘上限
+- **緊急停止**：5 分鐘內違規 5 次（政策外請求、超過上限、可疑路徑）會自動暫停 agent 並通知 owner；repo owner 與 admin 也能在 `/alerts` 按「緊急停止」。被暫停的 agent 所有 API 都回 403，之前的待核准請求也不會執行。只有 admin 能恢復。
+- **防 SSRF**：路徑必須以 `/` 開頭，拒收 `//`、`..`、`@`、`\`、`#`、`://` 與路徑中的 `%` 編碼；不跟隨上游的重新導向，避免把 key 帶到別的網址。
+- **稽核**：每次轉送記錄 agent、服務、方法、路徑（不含查詢字串）、狀態碼、耗時；不記 key 與內容。上游若把 key 原樣回傳，會被換成 `[REDACTED]`。
+- **開關**：`agent_proxy` 關閉時整個代理回 404。
+
 ## 已知限制
 
 - 撤銷仍是在 LeakGuard 內標記並產生輪替清單，尚未呼叫各服務商的撤銷 API
 - agent 的範圍寫在程式裡（`AGENTS`），尚未做管理介面
-- 沒有速率限制；正式環境應在反向代理加上
+- 速率限制只作用在代理呼叫，告警 API 沒有；正式環境應在反向代理統一加上
+- **登入仍是示範用的 `/login/<名稱>`**：真 key 放進 LeakGuard 後，LeakGuard 成為高價值目標，正式部署前必須先改成 GitHub OAuth / OIDC
+- 代理是單點：LeakGuard 停機時 agent 無法呼叫外部服務
+- `proxy_events` 不會自動清理；長期運作需要定期刪除舊資料
