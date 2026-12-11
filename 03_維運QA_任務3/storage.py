@@ -14,6 +14,22 @@ class AlreadyRevoked(Exception):
     pass
 
 
+class RequestNotFound(Exception):
+    pass
+
+
+class RequestNotPending(Exception):
+    pass
+
+
+class DuplicateRequest(Exception):
+    pass
+
+
+# 舊資料庫升級時補上的欄位（agent 回報的告警才會有值）
+_ALERT_EXTRA_COLUMNS = {"source": "TEXT", "location": "TEXT", "hint": "TEXT"}
+
+
 class SQLiteStore:
     def __init__(self, path, seed_factory):
         self.path = str(Path(path).resolve())
@@ -24,9 +40,22 @@ class SQLiteStore:
                 id INTEGER PRIMARY KEY, repo TEXT NOT NULL, type TEXT NOT NULL,
                 severity TEXT NOT NULL, status TEXT NOT NULL,
                 created_at TEXT NOT NULL, revoked_at TEXT,
-                revoke_duration_seconds REAL)""")
+                revoke_duration_seconds REAL,
+                source TEXT, location TEXT, hint TEXT)""")
+            existing = {r["name"] for r in db.execute("PRAGMA table_info(alerts)")}
+            for column, kind in _ALERT_EXTRA_COLUMNS.items():
+                if column not in existing:
+                    db.execute(f"ALTER TABLE alerts ADD COLUMN {column} {kind}")
             db.execute("""CREATE TABLE IF NOT EXISTS audit (
                 id INTEGER PRIMARY KEY, entry TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS revoke_requests (
+                id INTEGER PRIMARY KEY, alert_id INTEGER NOT NULL, agent TEXT NOT NULL,
+                reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                decided_by TEXT, decided_at TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY, recipient TEXT NOT NULL, kind TEXT NOT NULL,
+                alert_id INTEGER, request_id INTEGER, message TEXT NOT NULL,
+                created_at TEXT NOT NULL)""")
             if db.execute("SELECT 1 FROM alerts LIMIT 1").fetchone() is None:
                 db.executemany(
                     """INSERT INTO alerts (id, repo, type, severity, status, created_at)
@@ -63,7 +92,47 @@ class SQLiteStore:
             return [self._alert(r) for r in db.execute(
                 "SELECT * FROM alerts WHERE status = 'revoked' ORDER BY id")]
 
+    def _revoke_locked(self, db, alert_id, user, revoked_at, **audit_extra):
+        """在已取得寫入鎖的交易內撤銷一筆告警並寫稽核。"""
+        alert = self._alert(db.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
+        if alert is None:
+            raise AlertNotFound(alert_id)
+        if alert["status"] != "open":
+            raise AlreadyRevoked(alert_id)
+        duration = (revoked_at - datetime.fromisoformat(alert["created_at"])).total_seconds()
+        alert.update(status="revoked", revoked_at=revoked_at.isoformat(),
+                     revoke_duration_seconds=duration)
+        db.execute("""UPDATE alerts SET status = 'revoked', revoked_at = ?,
+                      revoke_duration_seconds = ? WHERE id = ?""",
+                   (alert["revoked_at"], duration, alert_id))
+        self._insert_audit(db, {"time": alert["revoked_at"], "user": user, "action": "revoke",
+                                "alert": alert_id, "repo": alert["repo"],
+                                "revoke_duration_seconds": duration, **audit_extra})
+        return alert
+
     def mark_revoked(self, alert_id, user, revoked_at):
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._revoke_locked(db, alert_id, user, revoked_at)
+
+    # ---- agent 回報與撤銷申請 ---------------------------------------------
+    def add_reported_alert(self, repo, type_, severity, location, hint, agent, created_at):
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                """INSERT INTO alerts (repo, type, severity, status, created_at, source, location, hint)
+                   VALUES (?, ?, ?, 'open', ?, ?, ?, ?)""",
+                (repo, type_, severity, created_at, f"agent:{agent}", location, hint))
+            alert_id = cur.lastrowid
+            self._insert_audit(db, {"time": created_at, "user": f"agent:{agent}", "action": "leak_reported",
+                                    "alert": alert_id, "repo": repo, "severity": severity})
+            return self._alert(db.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
+
+    @staticmethod
+    def _request(row):
+        return None if row is None else {k: row[k] for k in row.keys() if row[k] is not None}
+
+    def create_revoke_request(self, alert_id, agent, reason, created_at):
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             alert = self._alert(db.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
@@ -71,16 +140,68 @@ class SQLiteStore:
                 raise AlertNotFound(alert_id)
             if alert["status"] != "open":
                 raise AlreadyRevoked(alert_id)
-            duration = (revoked_at - datetime.fromisoformat(alert["created_at"])).total_seconds()
-            alert.update(status="revoked", revoked_at=revoked_at.isoformat(),
-                         revoke_duration_seconds=duration)
-            db.execute("""UPDATE alerts SET status = 'revoked', revoked_at = ?,
-                          revoke_duration_seconds = ? WHERE id = ?""",
-                       (alert["revoked_at"], duration, alert_id))
-            self._insert_audit(db, {"time": alert["revoked_at"], "user": user, "action": "revoke",
-                                    "alert": alert_id, "repo": alert["repo"],
-                                    "revoke_duration_seconds": duration})
-            return alert
+            if db.execute("SELECT 1 FROM revoke_requests WHERE alert_id = ? AND status = 'pending'",
+                          (alert_id,)).fetchone():
+                raise DuplicateRequest(alert_id)
+            cur = db.execute(
+                """INSERT INTO revoke_requests (alert_id, agent, reason, status, created_at)
+                   VALUES (?, ?, ?, 'pending', ?)""", (alert_id, agent, reason, created_at))
+            self._insert_audit(db, {"time": created_at, "user": f"agent:{agent}", "action": "revoke_requested",
+                                    "alert": alert_id, "repo": alert["repo"], "request": cur.lastrowid})
+            return self._request(db.execute("SELECT * FROM revoke_requests WHERE id = ?",
+                                            (cur.lastrowid,)).fetchone())
+
+    def get_request(self, request_id):
+        with self._connection() as db:
+            return self._request(db.execute("SELECT * FROM revoke_requests WHERE id = ?",
+                                            (request_id,)).fetchone())
+
+    def list_requests(self, status=None):
+        with self._connection() as db:
+            if status is None:
+                rows = db.execute("SELECT * FROM revoke_requests ORDER BY id")
+            else:
+                rows = db.execute("SELECT * FROM revoke_requests WHERE status = ? ORDER BY id", (status,))
+            return [self._request(r) for r in rows]
+
+    def decide_request(self, request_id, user, approve, decided_at):
+        """核准（並撤銷）或拒絕一筆申請；兩者在同一個交易內完成。"""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            req = self._request(db.execute("SELECT * FROM revoke_requests WHERE id = ?",
+                                           (request_id,)).fetchone())
+            if req is None:
+                raise RequestNotFound(request_id)
+            if req["status"] != "pending":
+                raise RequestNotPending(request_id)
+            alert = None
+            if approve:
+                alert = self._revoke_locked(db, req["alert_id"], user, decided_at,
+                                            requested_by=f"agent:{req['agent']}", request=request_id)
+            else:
+                row = db.execute("SELECT repo FROM alerts WHERE id = ?", (req["alert_id"],)).fetchone()
+                self._insert_audit(db, {"time": decided_at.isoformat(), "user": user,
+                                        "action": "revoke_request_rejected", "alert": req["alert_id"],
+                                        "repo": row["repo"] if row else None, "request": request_id,
+                                        "requested_by": f"agent:{req['agent']}"})
+            status = "approved" if approve else "rejected"
+            db.execute("UPDATE revoke_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+                       (status, user, decided_at.isoformat(), request_id))
+            req.update(status=status, decided_by=user, decided_at=decided_at.isoformat())
+            return req, alert
+
+    # ---- 通知 ---------------------------------------------------------------
+    def add_notifications(self, recipients, kind, message, created_at, alert_id=None, request_id=None):
+        with self._connection() as db:
+            db.executemany(
+                """INSERT INTO notifications (recipient, kind, alert_id, request_id, message, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                [(r, kind, alert_id, request_id, message, created_at) for r in recipients])
+
+    def get_notifications(self, recipient):
+        with self._connection() as db:
+            return [self._request(r) for r in db.execute(
+                "SELECT * FROM notifications WHERE recipient = ? ORDER BY id DESC", (recipient,))]
 
     @staticmethod
     def _insert_audit(db, entry):

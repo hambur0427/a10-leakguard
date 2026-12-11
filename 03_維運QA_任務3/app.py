@@ -4,6 +4,8 @@
 - 登入以 /login/<使用者> 簡化（正式版規劃改用 GitHub OAuth / OIDC）
 - 告警、撤銷與稽核存入同機共用 SQLite
 - SECRET_KEY 從環境變數讀取，不寫在程式碼裡
+- AI agent 透過 /api/agent/*（或 mcp_server.py）回報外洩、申請撤銷；
+  撤銷必須由 repo owner 在網頁上核准，並通知 owner（見 agents.py）
 """
 import os
 import secrets
@@ -13,8 +15,9 @@ from statistics import median
 from flask import Flask, abort, jsonify, render_template_string, request, session
 
 import flags
+from agents import parse_agent_tokens, post_webhook, register_agent_api
 from dashboard import register_dashboard
-from storage import SQLiteStore, AlertNotFound, AlreadyRevoked
+from storage import SQLiteStore, AlertNotFound, AlreadyRevoked, RequestNotFound, RequestNotPending
 
 # ---- 示範資料 ----------------------------------------------------------
 USERS = {
@@ -70,9 +73,29 @@ PAGE = """
  .high{background:#fde8e6}.medium{background:#fff4d6}.low{background:#eef3f8}
 </style>
 <h1>LeakGuard 洩漏金鑰通報</h1>
+{% if inbox %}
+<h2>通知</h2>
+<ul>{% for n in inbox[:5] %}<li>{{ n.created_at[:19] }}｜{{ n.message }}</li>{% endfor %}</ul>
+{% endif %}
+{% if pending %}
+<h2>待核准的撤銷申請（由 AI agent 提出）</h2>
+<table>
+<tr><th>申請</th><th>告警</th><th>Agent</th><th>理由</th><th>操作</th></tr>
+{% for r in pending %}
+<tr><td>{{ r.id }}</td><td>#{{ r.alert_id }}</td><td>{{ r.agent }}</td><td>{{ r.reason }}</td>
+ <td>
+  <form method="post" action="/revoke-requests/{{ r.id }}/approve" style="display:inline">
+   <input type="hidden" name="csrf" value="{{ csrf }}"><button>核准並撤銷</button></form>
+  <form method="post" action="/revoke-requests/{{ r.id }}/reject" style="display:inline">
+   <input type="hidden" name="csrf" value="{{ csrf }}"><button>拒絕</button></form>
+ </td></tr>
+{% endfor %}
+</table>
+{% endif %}
 <p>登入：<b>{{ user }}</b>（{{ role }}）｜
  one_click_revoke：<span class="{{ 'on' if revoke_on else 'off' }}">{{ 'ON' if revoke_on else 'OFF' }}</span>｜
  severity_notify：<span class="{{ 'on' if notify_on else 'off' }}">{{ 'ON' if notify_on else 'OFF' }}</span></p>
+<h2>告警</h2>
 <table>
 <tr><th>#</th><th>Repo</th><th>類型</th><th>嚴重度</th><th>通知管道</th><th>狀態</th><th>操作</th></tr>
 {% for a in alerts %}
@@ -91,7 +114,7 @@ PAGE = """
 """
 
 
-def create_app(secret_key=None, database_path=None):
+def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None):
     app = Flask(__name__)
     key = secret_key or os.environ.get("SECRET_KEY")
     if not key:
@@ -106,6 +129,11 @@ def create_app(secret_key=None, database_path=None):
     app.config["DATABASE_PATH"] = database_path or os.environ.get("LEAKGUARD_DB_PATH") or os.path.join(
         app.root_path, "instance", "leakguard.sqlite3")
     app.store = SQLiteStore(app.config["DATABASE_PATH"], seed_alerts)
+    # agent token 只從環境變數或測試參數讀入，記憶體裡也只留雜湊
+    app.config["AGENT_TOKEN_HASHES"] = parse_agent_tokens(
+        agent_tokens if agent_tokens is not None else os.environ.get("LEAKGUARD_AGENT_TOKENS"))
+    app.config["NOTIFY_WEBHOOK_URL"] = os.environ.get("LEAKGUARD_NOTIFY_WEBHOOK")
+    app.notify_hook = notify_hook or post_webhook
 
     # ---- 輔助函式 -------------------------------------------------------
     def current_user():
@@ -146,10 +174,14 @@ def create_app(secret_key=None, database_path=None):
         notify_on = flags.is_on("severity_notify", name)
         items = visible_alerts(name, info)
         owned = set(info["repos"]) | ({a["repo"] for a in items} if info["role"] == "admin" else set())
+        visible_ids = {a["id"] for a in items}
+        pending = [r for r in app.store.list_requests("pending")
+                   if r["alert_id"] in visible_ids and info["role"] in ("repo_owner", "admin")]
         return render_template_string(
             PAGE,
             user=name, role=info["role"], alerts=items, owned=owned,
             revoke_on=revoke_on, notify_on=notify_on, csrf=session["csrf"],
+            inbox=app.store.get_notifications(name), pending=pending,
             channels={a["id"]: channel_for(a["severity"], notify_on) for a in items},
         )
 
@@ -186,6 +218,52 @@ def create_app(secret_key=None, database_path=None):
         except AlreadyRevoked:
             abort(409)
         return jsonify(ok=True, alert=alert_id, checklist=rotation_checklist(alert))
+
+    @app.get("/api/inbox")
+    def inbox():
+        name, _ = current_user()
+        return jsonify(app.store.get_notifications(name))
+
+    def decide(request_id, approve):
+        # 與一鍵撤銷相同的伺服器端檢查：①登入 ②CSRF ③開關 ④角色 ⑤擁有者
+        name, info = current_user()
+        check_csrf()
+        if not flags.is_on("one_click_revoke", name):
+            log(name, "request_decision_denied", reason="flag_off", request=request_id)
+            abort(404)
+        if info["role"] not in ("repo_owner", "admin"):
+            log(name, "request_decision_denied", reason="role", request=request_id)
+            abort(403)
+        req = app.store.get_request(request_id)
+        if req is None:
+            abort(404)
+        alert = app.store.get_alert(req["alert_id"])
+        if alert is None:
+            abort(404)
+        if info["role"] != "admin" and alert["repo"] not in info["repos"]:
+            log(name, "request_decision_denied", reason="not_owner", request=request_id)
+            abort(403)
+        try:
+            req, revoked = app.store.decide_request(request_id, name, approve, datetime.now(timezone.utc))
+        except RequestNotFound:
+            abort(404)
+        except (RequestNotPending, AlreadyRevoked):
+            abort(409)
+        verb = "核准並撤銷" if approve else "拒絕"
+        notify(alert["repo"], "revoke_" + req["status"],
+               f"{name} {verb}了 {req['agent']} 對 #{alert['id']} 的撤銷申請",
+               alert_id=alert["id"], request_id=request_id)
+        if approve:
+            return jsonify(ok=True, request=req, checklist=rotation_checklist(revoked))
+        return jsonify(ok=True, request=req)
+
+    @app.post("/revoke-requests/<int:request_id>/approve")
+    def approve_request(request_id):
+        return decide(request_id, True)
+
+    @app.post("/revoke-requests/<int:request_id>/reject")
+    def reject_request(request_id):
+        return decide(request_id, False)
 
     @app.post("/admin/flags/<flag>")
     def admin_flag(flag):
@@ -226,6 +304,7 @@ def create_app(secret_key=None, database_path=None):
             abort(403)
         return jsonify(app.store.get_audit())
 
+    notify = register_agent_api(app, USERS, log, rotation_checklist)
     register_dashboard(app, current_user)
     return app
 
