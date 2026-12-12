@@ -27,7 +27,7 @@ class DuplicateRequest(Exception):
 
 
 # 舊資料庫升級時補上的欄位（agent 回報的告警才會有值）
-_ALERT_EXTRA_COLUMNS = {"source": "TEXT", "location": "TEXT", "hint": "TEXT"}
+_ALERT_EXTRA_COLUMNS = {"source": "TEXT", "location": "TEXT", "hint": "TEXT", "service": "TEXT"}
 
 
 class SQLiteStore:
@@ -120,22 +120,33 @@ class SQLiteStore:
                                 "revoke_duration_seconds": duration, **audit_extra})
         return alert
 
+    def set_alert_service(self, alert_id, service):
+        """把告警連到一個外部服務（None 表示取消連結）；撤銷時會停用那個服務。"""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("UPDATE alerts SET service = ? WHERE id = ?", (service, alert_id))
+            if cur.rowcount == 0:
+                raise AlertNotFound(alert_id)
+
     def mark_revoked(self, alert_id, user, revoked_at):
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             return self._revoke_locked(db, alert_id, user, revoked_at)
 
     # ---- agent 回報與撤銷申請 ---------------------------------------------
-    def add_reported_alert(self, repo, type_, severity, location, hint, agent, created_at):
+    def add_reported_alert(self, repo, type_, severity, location, hint, agent, created_at, service=None):
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             cur = db.execute(
-                """INSERT INTO alerts (repo, type, severity, status, created_at, source, location, hint)
-                   VALUES (?, ?, ?, 'open', ?, ?, ?, ?)""",
-                (repo, type_, severity, created_at, f"agent:{agent}", location, hint))
+                """INSERT INTO alerts (repo, type, severity, status, created_at, source, location, hint, service)
+                   VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)""",
+                (repo, type_, severity, created_at, f"agent:{agent}", location, hint, service))
             alert_id = cur.lastrowid
-            self._insert_audit(db, {"time": created_at, "user": f"agent:{agent}", "action": "leak_reported",
-                                    "alert": alert_id, "repo": repo, "severity": severity})
+            entry = {"time": created_at, "user": f"agent:{agent}", "action": "leak_reported",
+                     "alert": alert_id, "repo": repo, "severity": severity}
+            if service:
+                entry["service"] = service
+            self._insert_audit(db, entry)
             return self._alert(db.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
 
     @staticmethod

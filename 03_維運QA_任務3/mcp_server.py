@@ -176,10 +176,15 @@ def get_alert(alert_id: int) -> dict:
 
 
 @server.tool()
-def report_leak(repo: str, type: str, severity: str, location: str = "", last4: str = "") -> dict:
+def report_leak(repo: str, type: str, severity: str, location: str = "", last4: str = "",
+                service: str = "") -> dict:
     """Report a leaked key. severity is high, medium or low. Give the file path and line as location
-    and at most the last 4 characters of the key. Never send the full key. The repo owners are notified."""
+    and at most the last 4 characters of the key. Never send the full key. The repo owners are notified.
+    If the leaked key belongs to a LeakGuard service (a name from list_services), pass it as service:
+    when the owner revokes the alert, LeakGuard disables that service at once."""
     body = {"repo": repo, "type": type, "severity": severity, "location": location, "last4": last4}
+    if service:
+        body["service"] = service
     return _call("POST", "/api/agent/leaks", body)
 
 

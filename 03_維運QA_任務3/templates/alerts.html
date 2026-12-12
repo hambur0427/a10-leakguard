@@ -87,7 +87,18 @@
         {% for a in alerts %}
         <tr class="{{ a.severity if notify_on else '' }}">
           <td class="muted hide-sm">{{ a.id }}</td>
-          <td><div>{{ a.type }}</div><div class="muted small">{{ a.repo }}{% if a.location %} · {{ a.location }}{% endif %}</div></td>
+          <td><div>{{ a.type }}</div><div class="muted small">{{ a.repo }}{% if a.location %} · {{ a.location }}{% endif %}</div>
+            {% if a.service %}<div class="small"><span class="badge plain" title="撤銷時會停用這個服務">服務：{{ a.service }}</span></div>{% endif %}
+            {% if a.repo in owned and a.status == 'open' and link_services %}
+            <form class="inline small" method="post" action="/alerts/{{ a.id }}/service">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label class="muted">連結服務
+              <select name="service" onchange="this.form.requestSubmit()" aria-label="#{{ a.id }} 連結的服務">
+                <option value="">（不連結）</option>
+                {% for s in link_services %}<option value="{{ s }}" {{ 'selected' if a.service == s }}>{{ s }}</option>{% endfor %}
+              </select></label>
+            </form>
+            {% endif %}</td>
           <td><span class="badge {{ a.severity if notify_on else '' }}">{{ a.severity }}</span></td>
           <td class="hide-sm muted small nowrap">{{ channels[a.id] }}</td>
           <td class="hide-sm">{% if a.status == 'open' %}<span class="badge plain">未處理</span>{% else %}<span class="badge ok">已撤銷</span>{% endif %}</td>

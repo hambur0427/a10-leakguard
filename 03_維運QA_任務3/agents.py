@@ -108,7 +108,7 @@ def register_agent_api(app, users, log, rotation_checklist):
 
     def public(alert, pending):
         out = {k: alert[k] for k in ("id", "repo", "type", "severity", "status", "created_at",
-                                     "source", "location", "hint") if k in alert}
+                                     "source", "location", "hint", "service") if k in alert}
         if alert["id"] in pending:
             out["pending_request"] = pending[alert["id"]]
         return out
@@ -129,12 +129,18 @@ def register_agent_api(app, users, log, rotation_checklist):
     def agent_report_leak():
         agent, scope = current_agent()
         body = request.get_json(silent=True)
-        if not isinstance(body, dict) or set(body) - {"repo", "type", "severity", "location", "last4"}:
+        if not isinstance(body, dict) or set(body) - {"repo", "type", "severity", "location", "last4", "service"}:
             abort(400)
         repo, type_, severity = body.get("repo"), body.get("type"), body.get("severity")
         location, last4 = body.get("location", ""), body.get("last4", "")
-        if not all(isinstance(v, str) for v in (repo, type_, severity, location, last4)):
+        service = body.get("service", "")
+        if not all(isinstance(v, str) for v in (repo, type_, severity, location, last4, service)):
             abort(400)
+        service = service.strip().lower() or None
+        if service is not None:
+            svc = app.registry.all().get(service)
+            if svc is None or agent not in svc.get("agents", []):   # 只能連自己能用的服務
+                return jsonify(error="unknown service; use a name from list_services"), 400
         if severity not in SEVERITIES or not 0 < len(type_) <= 60 or len(location) > 200:
             abort(400)
         if last4 and re.fullmatch(r"[A-Za-z0-9]{4}", last4) is None:
@@ -146,7 +152,8 @@ def register_agent_api(app, users, log, rotation_checklist):
             log(f"agent:{agent}", "agent_denied", reason="out_of_scope", repo=repo)
             abort(403)
         alert = app.store.add_reported_alert(repo, type_, severity, location or None,
-                                             f"…{last4}" if last4 else None, agent, now().isoformat())
+                                             f"…{last4}" if last4 else None, agent, now().isoformat(),
+                                             service=service)
         notify(repo, "leak_reported",
                f"{agent} 回報 {repo} 有外洩（{type_}，{severity}），告警 #{alert['id']}",
                alert_id=alert["id"])

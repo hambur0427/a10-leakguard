@@ -59,15 +59,26 @@ def channel_for(severity, severity_notify_on):
     return CHANNEL_BY_SEVERITY.get(severity, CHANNEL_WHEN_OFF)
 
 
-def rotation_checklist(alert):
-    """撤銷後產生的輪替清單。"""
-    return [
-        f"1. 已在發行方撤銷：{alert['type']}（{alert['repo']}）",
-        "2. 產生新的金鑰並存入 GitHub Secrets（不要放進程式碼）",
-        "3. 更新使用此金鑰的部署與 CI 設定",
-        "4. 從 git 歷史移除舊金鑰，或確認舊金鑰已完全失效",
-        "5. 檢查撤銷前後的存取紀錄，確認未被濫用",
+SERVICE_NOTES = {
+    "disabled": "LeakGuard 已停用服務 {s}，agent 立刻不能再用這把 key",
+    "already": "服務 {s} 原本就是停用狀態",
+    "not_allowed": "服務 {s} 不是你管理的，請它的擁有者到服務頁停用",
+    "missing": "連結的服務 {s} 已不存在",
+}
+
+
+def rotation_checklist(alert, service_result=None):
+    """撤銷後產生的輪替清單；service_result 是撤銷時對連結服務做了什麼。"""
+    steps = [f"已在發行方撤銷：{alert['type']}（{alert['repo']}）"]
+    if service_result and service_result[1] in SERVICE_NOTES:
+        steps.append(SERVICE_NOTES[service_result[1]].format(s=service_result[0]))
+    steps += [
+        "產生新的金鑰並存入 GitHub Secrets（不要放進程式碼）",
+        "更新使用此金鑰的部署與 CI 設定",
+        "從 git 歷史移除舊金鑰，或確認舊金鑰已完全失效",
+        "檢查撤銷前後的存取紀錄，確認未被濫用",
     ]
+    return [f"{i}. {s}" for i, s in enumerate(steps, 1)]
 
 
 def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None,
@@ -97,6 +108,29 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
     app.http_forward = forwarder or http_forward
     # 擁有者在網頁新增的服務與 key：存在 repo 以外（預設 ~/.leakguard/services.json）
     app.registry = ServiceRegistry(services_path)
+
+    def can_manage_service(name, info, svc):
+        return info["role"] == "admin" or svc.get("owner") == name
+
+    def disable_linked_service(alert, name, info, via):
+        """撤銷告警時停用連結的服務；回傳 (服務名稱, 結果) 或 None（沒有連結）。"""
+        service = alert.get("service")
+        if not service:
+            return None
+        svc = app.registry.all().get(service)
+        if svc is None:
+            result = "missing"
+        elif not can_manage_service(name, info, svc):
+            result = "not_allowed"
+        elif not svc.get("enabled"):
+            result = "already"
+        else:
+            app.registry.set_enabled(service, False)
+            result = "disabled"
+        log(name, "service_disabled" if result == "disabled" else "service_disable_skipped",
+            service=service, alert=alert["id"], reason="revoke", via=via,
+            **({} if result == "disabled" else {"result": result}))
+        return service, result
     # owner token：讓 owner 在 Duet（MCP）裡核准或拒絕；只存雜湊
     app.config["OWNER_TOKEN_HASHES"] = parse_owner_tokens(
         owner_tokens if owner_tokens is not None else os.environ.get("LEAKGUARD_OWNER_TOKENS"), USERS)
@@ -161,7 +195,34 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             proxy_pending=proxy_pending_for(name, info) if info["role"] in ("repo_owner", "admin") else [],
             agents=sorted(POLICIES), agent_status=app.store.agent_statuses(),
             channels={a["id"]: channel_for(a["severity"], notify_on) for a in items},
+            link_services=sorted(n for n, s in app.registry.all().items() if can_manage_service(name, info, s)),
         )
+
+    @app.post("/alerts/<int:alert_id>/service")
+    def link_alert_service(alert_id):
+        """把告警連到外部服務（空白表示取消）；只有 repo 擁有者或管理員，且只能連自己管理的服務。"""
+        name, info = current_user()
+        check_csrf()
+        if info["role"] not in ("repo_owner", "admin"):
+            log(name, "alert_link_denied", reason="role", alert=alert_id)
+            abort(403)
+        alert = app.store.get_alert(alert_id)
+        if alert is None:
+            abort(404)
+        if info["role"] != "admin" and alert["repo"] not in info["repos"]:
+            log(name, "alert_link_denied", reason="not_owner", alert=alert_id)
+            abort(403)
+        service = (request.form.get("service") or "").strip().lower() or None
+        if service is not None:
+            svc = app.registry.all().get(service)
+            if svc is None:
+                abort(400)
+            if not can_manage_service(name, info, svc):
+                log(name, "alert_link_denied", reason="service_not_owned", alert=alert_id, service=service)
+                abort(403)
+        app.store.set_alert_service(alert_id, service)
+        log(name, "alert_service_linked", alert=alert_id, service=service, before=alert.get("service"))
+        return redirect("/alerts", code=303)
 
     @app.get("/api/notifications")
     def notifications():
@@ -195,7 +256,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             abort(404)
         except AlreadyRevoked:
             abort(409)
-        return jsonify(ok=True, alert=alert_id, checklist=rotation_checklist(alert))
+        service_result = disable_linked_service(alert, name, info, via="web")
+        return jsonify(ok=True, alert=alert_id, service=service_result and dict(zip(("name", "result"), service_result)),
+                       checklist=rotation_checklist(alert, service_result))
 
     @app.get("/api/inbox")
     def inbox():
@@ -238,7 +301,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
                f"{name}{where}{verb}了 {req['agent']} 對 #{alert['id']} 的撤銷申請",
                alert_id=alert["id"], request_id=request_id)
         if approve:
-            return {"ok": True, "request": req, "checklist": rotation_checklist(revoked)}
+            service_result = disable_linked_service(revoked, name, info, via=via)
+            return {"ok": True, "request": req, "checklist": rotation_checklist(revoked, service_result),
+                    "service": service_result and dict(zip(("name", "result"), service_result))}
         return {"ok": True, "request": req}
 
     @app.post("/revoke-requests/<int:request_id>/approve")
