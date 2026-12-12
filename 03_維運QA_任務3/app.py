@@ -1,7 +1,7 @@
 """LeakGuard 範例：兩個功能放在開關後面，並在伺服器端檢查權限。
 
 這是示範用的最小版本：
-- 登入以 /login/<使用者> 簡化（正式版規劃改用 GitHub OAuth / OIDC）
+- 帳號密碼登入（bcrypt 雜湊、連續失敗鎖定，見 auth.py）；/login/<使用者> 只在開發旗標下存在
 - 告警、撤銷與稽核存入同機共用 SQLite
 - SECRET_KEY 從環境變數讀取，不寫在程式碼裡
 - AI agent 透過 /api/agent/*（或 mcp_server.py）回報外洩、申請撤銷；
@@ -12,12 +12,17 @@ import secrets
 from datetime import datetime, timezone
 from statistics import median
 
-from flask import Flask, abort, jsonify, render_template, request, session
+from flask import Flask, abort, jsonify, redirect, render_template, request, session
 
 import flags
+from flags_page import register_flags_page
+from auth import register_auth
 from agents import parse_agent_tokens, post_webhook, register_agent_api
 from dashboard import register_dashboard
 from owner_api import parse_owner_tokens, register_owner_api
+from service_registry import ServiceRegistry
+from service_proposals import register_service_proposals
+from services_page import register_services_page
 from proxy import POLICIES, http_forward, register_proxy, service_keys_from_env
 from storage import SQLiteStore, AlertNotFound, AlreadyRevoked, RequestNotFound, RequestNotPending
 
@@ -66,7 +71,8 @@ def rotation_checklist(alert):
 
 
 def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_hook=None,
-               service_keys=None, forwarder=None, owner_tokens=None):
+               service_keys=None, forwarder=None, owner_tokens=None, services_path=None,
+               dev_login=None, auth_dir=None):
     app = Flask(__name__)
     key = secret_key or os.environ.get("SECRET_KEY")
     if not key:
@@ -89,6 +95,8 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
     # 代理用的真 key：只從環境變數（或測試參數）讀入，不會出現在任何回應裡
     app.config["SERVICE_KEYS"] = service_keys if service_keys is not None else service_keys_from_env()
     app.http_forward = forwarder or http_forward
+    # 擁有者在網頁新增的服務與 key：存在 repo 以外（預設 ~/.leakguard/services.json）
+    app.registry = ServiceRegistry(services_path)
     # owner token：讓 owner 在 Duet（MCP）裡核准或拒絕；只存雜湊
     app.config["OWNER_TOKEN_HASHES"] = parse_owner_tokens(
         owner_tokens if owner_tokens is not None else os.environ.get("LEAKGUARD_OWNER_TOKENS"), USERS)
@@ -97,6 +105,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
     def current_user():
         name = session.get("user")
         if name not in USERS:
+            # 瀏覽器開頁面時導向登入頁；API 呼叫仍回 401
+            if request.method == "GET" and "text/html" in request.headers.get("Accept", ""):
+                abort(redirect(f"/login?next={request.path}"))
             abort(401)
         return name, USERS[name]
 
@@ -122,14 +133,16 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         return [r for r in app.store.list_requests("pending") if r["alert_id"] in visible_ids]
 
     # ---- 路由 -----------------------------------------------------------
-    @app.get("/login/<name>")
-    def login(name):
-        if name not in USERS:
-            abort(404)
-        session.clear()
-        session["user"] = name
-        session["csrf"] = secrets.token_hex(16)
-        return jsonify(ok=True, user=name, role=USERS[name]["role"])
+    # 登入、登出；開發用的 /login/<使用者> 預設關閉（LEAKGUARD_DEV_LOGIN=1 才打開）
+    if dev_login is None:
+        dev_login = os.environ.get("LEAKGUARD_DEV_LOGIN") == "1"
+    register_auth(app, USERS, log, check_csrf, dev_login=dev_login, auth_dir=auth_dir)
+    # 功能開關管理頁 /flags；與下面的 JSON API 共用 change_flag（寫回 flags.json + 稽核紀錄含前後值）
+    change_flag = register_flags_page(app, current_user, check_csrf, log)
+
+    @app.get("/")
+    def home():
+        return redirect("/alerts" if session.get("user") in USERS else "/login")
 
     @app.get("/alerts")
     def alerts_page():
@@ -143,6 +156,7 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
             "alerts.html", nav="alerts", alert_map={a["id"]: a for a in items},
             user=name, role=info["role"], alerts=items, owned=owned,
             revoke_on=revoke_on, notify_on=notify_on, csrf=session["csrf"],
+            flag_rows=app.flag_rows(name),
             inbox=app.store.get_notifications(name), pending=pending,
             proxy_pending=proxy_pending_for(name, info) if info["role"] in ("repo_owner", "admin") else [],
             agents=sorted(POLICIES), agent_status=app.store.agent_statuses(),
@@ -250,10 +264,9 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         if "rollout" in body and body["rollout"] is None:
             abort(400)
         try:
-            result = flags.set_flag(flag, enabled=body.get("enabled"), rollout=body.get("rollout"))
+            result = change_flag(name, flag, enabled=body.get("enabled"), rollout=body.get("rollout"), via="api")
         except (ValueError, TypeError, OverflowError):
             abort(400)
-        log(name, "flag_set", flag=flag, **result)
         return jsonify(ok=True, flag=flag, **result)
 
     @app.get("/admin/metrics")
@@ -277,8 +290,13 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
     notify, notify_users, current_agent = register_agent_api(app, USERS, log, rotation_checklist)
     proxy_pending_for, decide_proxy = register_proxy(app, USERS, log, current_agent, notify_users,
                                                      current_user, check_csrf)
+    # agent 提出的服務：擁有者在服務頁或 Duet 核准，核准後自動測試連線
+    services_pending_for, decide_service = register_service_proposals(app, USERS, log, current_agent, notify_users,
+                                                                      current_user, check_csrf)
+    app.pending_services = services_pending_for
     register_owner_api(app, USERS, log, visible_alerts, pending_revokes_for, proxy_pending_for,
-                       decide_revoke, decide_proxy)
+                       decide_revoke, decide_proxy, services_pending_for, decide_service)
+    register_services_page(app, current_user, check_csrf, log)
     register_dashboard(app, current_user)
     return app
 

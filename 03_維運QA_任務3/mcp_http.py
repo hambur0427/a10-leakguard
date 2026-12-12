@@ -185,7 +185,8 @@ def build_server(public_url=None, password=None):
                           required_scopes=[SCOPE], validate_token_resource=False))
     for tool in (mcp_server.list_alerts, mcp_server.get_alert, mcp_server.report_leak, mcp_server.request_revoke,
                  mcp_server.get_revoke_request, mcp_server.list_services, mcp_server.call_service,
-                 mcp_server.get_proxy_request, mcp_server.review_approvals):
+                 mcp_server.get_proxy_request, mcp_server.review_approvals, mcp_server.list_key_names,
+                 mcp_server.propose_service, mcp_server.get_service_proposal):
         server.add_tool(tool)
 
     def page(login_id, client, error=""):

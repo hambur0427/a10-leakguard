@@ -239,6 +239,10 @@ class SQLiteStore:
         with self._connection() as db:
             db.execute("INSERT INTO proxy_events (agent, kind, at) VALUES (?, ?, ?)", (agent, kind, at))
 
+    def clear_events(self, agent, kind):
+        with self._connection() as db:
+            db.execute("DELETE FROM proxy_events WHERE agent = ? AND kind = ?", (agent, kind))
+
     def count_events(self, agent, kinds, since):
         marks = ",".join("?" for _ in kinds)
         with self._connection() as db:

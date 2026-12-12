@@ -8,6 +8,9 @@ import hashlib
 import json
 import os
 import re
+import threading
+
+_write_lock = threading.Lock()   # 網頁與 API 同時存檔時不互相覆蓋
 
 FLAGS_PATH = os.environ.get(
     "FLAGS_PATH", os.path.join(os.path.dirname(__file__), "flags.json")
@@ -39,12 +42,15 @@ def set_flag(flag, enabled=None, rollout=None, path=None):
         if not 0 <= rollout <= 100:
             raise ValueError("rollout must be an integer from 0 to 100")
     path = path or FLAGS_PATH
-    flags = load_flags(path)
-    f = flags.setdefault(flag, {"enabled": False, "rollout": 0})
-    if enabled is not None:
-        f["enabled"] = bool(enabled)
-    if rollout is not None:
-        f["rollout"] = rollout
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(flags, fh, ensure_ascii=False, indent=2)
+    with _write_lock:
+        flags = load_flags(path)
+        f = flags.setdefault(flag, {"enabled": False, "rollout": 0})
+        if enabled is not None:
+            f["enabled"] = bool(enabled)
+        if rollout is not None:
+            f["rollout"] = rollout
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(flags, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)          # 先寫暫存檔再換上，讀的一方不會讀到寫一半的檔案
     return f

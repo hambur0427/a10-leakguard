@@ -82,6 +82,23 @@ agent →（自己的 agent token）→ POST /api/agent/proxy → LeakGuard 檢�
 - **稽核**：每次轉送記錄 agent、服務、方法、路徑（不含查詢字串）、狀態碼、耗時；不記 key 與內容。上游若把 key 原樣回傳，會被換成 `[REDACTED]`。
 - **開關**：`agent_proxy` 關閉時整個代理回 404。
 
+## 新增外部服務的兩種方式
+
+1. **擁有者在網頁新增**：到 LeakGuard 的「服務」頁，只填三樣：服務名稱、API key、agent 權限（哪些 agent 可用，以及只能讀取／寫入要核准／全部允許）。key 存在 `~/.leakguard/services.json`，頁面只顯示末 4 碼。
+   - 存好後狀態是「待補設定」。agent 用 `call_service` 呼叫時會收到錯誤，告訴它先用 `propose_service` 補網址、測試路徑等設定（不用給 key_name）
+   - 權限一律用擁有者設的值，agent 不能改（帶不同的 access 會被拒絕；已啟用的服務也一樣）。要改權限只能由擁有者在服務清單的「權限」選單調整，會寫稽核紀錄
+   - 全新的服務（agent 從 .env 提出）預設「只能讀取」，擁有者核准時可以在核准畫面選權限
+   - 網址主機要擁有者在服務頁或 Duet 確認視窗同意，同意後自動測試連線，成功才啟用；之後換主機要重新核准
+   - 想自己設定完整連線（範本、網址、key 放法、路徑範圍、每分鐘上限、測試連線、原始規則），展開表單裡的「進階」
+2. **交給 agent 註冊**：使用者只在 `.env`（預設 `~/.leakguard/duet.env`，可用 `LEAKGUARD_ENV_FILE` 改）寫 `LEAKGUARD_KEY_<名稱>=<key>`，再請 agent 註冊：
+   - `list_key_names`：列出可用的 key 名稱（只有名稱，沒有值；只接受 `LEAKGUARD_KEY_` 開頭，內建服務用的名稱除外）
+   - `propose_service`：提出名稱、網址、key 名稱、key 放法（預設自動偵測）、權限（預設只能讀取）、測試路徑
+   - 提出後是「待核准」：擁有者在「服務」頁或 Duet 的確認視窗同意。確認內容會寫出 key 會送到哪個主機、開放哪些方法；權限超過「只能讀取」或主機變更時會標示 ⚠
+   - 同意後 LeakGuard 用這把 key 測試連線（含自動偵測標頭），成功才啟用；失敗就不啟用，可在服務頁按「重新測試」
+   - 已啟用的服務要改設定（例如換主機），agent 只能再提出一次，要重新核准；核准前仍用原本的設定
+   - `get_service_proposal`：查提議目前的狀態
+   - `.env` 每次用到時重新讀取，新增 key 不必重啟 LeakGuard
+
 ## 給 Duet 用（網路版 connector）
 
 `mcp_http.py` 提供同一組工具的 HTTP 版本，並用 OAuth 登入。設定步驟見 [DUET_CONNECTOR.md](DUET_CONNECTOR.md)。
@@ -118,6 +135,6 @@ MCP server 端： LEAKGUARD_OWNER_TOKEN=<同一個 owner token>
 - 撤銷仍是在 LeakGuard 內標記並產生輪替清單，尚未呼叫各服務商的撤銷 API
 - agent 的範圍寫在程式裡（`AGENTS`），尚未做管理介面
 - 速率限制只作用在代理呼叫，告警 API 沒有；正式環境應在反向代理統一加上
-- **登入仍是示範用的 `/login/<名稱>`**：真 key 放進 LeakGuard 後，LeakGuard 成為高價值目標，正式部署前必須先改成 GitHub OAuth / OIDC
+- 登入是本機帳號密碼（bcrypt 雜湊，存在 `~/.leakguard/users.json`；初始密碼在同資料夾的 `initial-passwords.txt`）；同一帳號 15 分鐘內失敗 5 次會暫時鎖定。`/login/<名稱>` 只在 `LEAKGUARD_DEV_LOGIN=1` 時存在。多人或對外部署時仍建議改用 GitHub OAuth / OIDC，目前也還沒有改密碼的頁面
 - 代理是單點：LeakGuard 停機時 agent 無法呼叫外部服務
 - `proxy_events` 不會自動清理；長期運作需要定期刪除舊資料
