@@ -164,7 +164,7 @@
         <label class="choice" id="custom-choice" {{ '' if access == 'custom' else 'hidden' }}><input type="radio" name="access" value="custom" {{ 'checked' if access == 'custom' }}>
           <div><b>自訂規則</b><span>用「進階」裡的原始規則</span></div></label>
       </div>
-      <div class="hint">這是上限：agent 之後補設定時不能要求比這更多的權限。</div></div>
+      <div class="hint">agent 不能更改這個權限；之後只有你能在服務清單調整。</div></div>
 
     <div class="note-box">網址、key 放法等其他設定不用填。agent 第一次使用時會用 <code>propose_service</code> 補上；
       key 要送到哪個主機要你在這頁或 Duet 按同意，同意後自動測試連線，成功才啟用。</div>
