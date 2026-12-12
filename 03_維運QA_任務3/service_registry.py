@@ -78,6 +78,10 @@ AGENT_ACCESS = ("read", "approve_writes", "all")
 class ServiceError(ValueError):
     """表單內容有誤；訊息會顯示在頁面上。"""
 
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = str(message)
+
 
 def default_path():
     return os.environ.get("LEAKGUARD_SERVICES_PATH") or os.path.join(

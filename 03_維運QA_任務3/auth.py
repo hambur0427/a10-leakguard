@@ -92,10 +92,14 @@ class PasswordStore:
         return bcrypt.checkpw(pw, stored.encode())
 
 
+NEXT_PAGES = ("/alerts", "/services", "/flags", "/admin/dashboard", "/admin/audit", "/admin/metrics")
+
+
 def safe_next(target):
-    """登入後只導回站內路徑，避免被拿來導向別的網站。"""
-    if isinstance(target, str) and target.startswith("/") and not target.startswith("//") and "\\" not in target:
-        return target
+    """登入後只導回固定幾個站內頁面，避免被拿來導向別的網站。"""
+    path = target.split("?", 1)[0] if isinstance(target, str) else ""
+    if path in NEXT_PAGES:
+        return path
     return "/alerts"
 
 

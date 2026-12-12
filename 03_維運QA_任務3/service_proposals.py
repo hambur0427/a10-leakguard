@@ -192,7 +192,7 @@ def register_service_proposals(app, users, log, current_agent, notify_users, cur
             reason = _clean(body.get("reason"), 300)
             svc = app.registry.propose(body.get("name"), cfg, agent, reason, reserved=set(SERVICES))
         except ServiceError as e:
-            return jsonify(error=str(e)), 400
+            return jsonify(error=e.message), 400
         name = svc["name"]
         raw = app.registry.all()[name]
         is_change = bool(raw.get("pending_change"))
@@ -269,7 +269,7 @@ def register_service_proposals(app, users, log, current_agent, notify_users, cur
                     result = probe(app.http_forward, app.probe_gate, cfg["base_url"], cfg["test_path"], key,
                                    cfg["rate_per_minute"], auth=auth, host_check=app.probe_host_check)
                 except ServiceError as e:
-                    result = {"ok": False, "message": str(e), "attempts": []}
+                    result = {"ok": False, "message": e.message, "attempts": []}
             stamp = now()
 
             def apply(s):

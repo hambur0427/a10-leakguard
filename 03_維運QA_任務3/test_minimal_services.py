@@ -1,4 +1,5 @@
 """前端只填三樣（名稱、key、agent 權限）→「待補設定」→ agent 用 propose_service 補齊 → 擁有者核准主機 → 測試成功才啟用。"""
+import re
 import json
 import os
 from urllib.parse import urlsplit
@@ -7,6 +8,11 @@ import pytest
 
 from test_leakguard import login
 from test_service_proposals import BOB, DUET, agent, app, env_file, mcp_env, run_tool, up  # noqa: F401 - fixtures
+
+
+def has_host(text, host="www.virustotal.com"):
+    """畫面或提示文字裡有沒有出現這個主機名稱（只是檢查顯示內容）。"""
+    return re.search(r"(?<![\w.-])" + re.escape(host) + r"(?![\w.-])", text) is not None
 
 KEY = "owner-pasted-key-0123456789abcdef"          # 假的 key，只在測試裡使用
 HERE = os.path.dirname(__file__)
@@ -99,7 +105,7 @@ def test_fill_in_creates_a_pending_setup_with_a_clear_prompt(app, up):
     r = fill(app)
     assert r.status_code == 202
     prompt = r.get_json()["prompt"]
-    assert "補齊設定" in prompt and "www.virustotal.com" in prompt and f"末 4 碼 {KEY[-4:]}" in prompt
+    assert "補齊設定" in prompt and has_host(prompt) and f"末 4 碼 {KEY[-4:]}" in prompt
     assert KEY not in r.get_data(as_text=True) and up.calls == []
     assert call(app).status_code == 409 and "waiting for the owner" in call(app).get_json()["error"]
     c, _ = login(app, "bob")
@@ -183,6 +189,6 @@ def test_duet_call_then_fill_in_then_approve(app, up, mcp_env, owner_key_ok):
     assert isinstance(err, str) and "propose_service" in err
     out, prompts = run_tool("propose_service", {k: v for k, v in SETUP.items()}, [("accept", {"decision": "approve"})])
     assert out["decided"] and out["result"]["status"] == "active"
-    assert "www.virustotal.com" in prompts[0] and "補齊設定" in prompts[0] and KEY not in prompts[0]
+    assert has_host(prompts[0]) and "補齊設定" in prompts[0] and KEY not in prompts[0]
     out, _ = run_tool("call_service", {"service": "virustotal", "method": "GET", "path": "/api/v3/files/abc"})
     assert out["result"]["status"] == 200

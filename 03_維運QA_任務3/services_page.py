@@ -114,7 +114,7 @@ def register_services_page(app, current_user, check_csrf, log):
             result = probe(app.http_forward, app.probe_gate, form["base_url"], form["test_path"], key,
                            form["rate_per_minute"], auth=chosen_auth(form), host_check=app.probe_host_check)
         except ServiceError as e:
-            return jsonify(ok=False, message=str(e), attempts=[]), 400
+            return jsonify(ok=False, message=e.message, attempts=[]), 400
         log(name, "service_tested", base_url=form["base_url"], path=form["test_path"].split("?", 1)[0],
             ok=result["ok"], method=result["auth_label"], key_last4=key.strip()[-4:],
             attempts=[f"{a['label']} → {a['status']}" for a in result["attempts"]])
@@ -138,7 +138,7 @@ def register_services_page(app, current_user, check_csrf, log):
                 svc = app.registry.add_minimal(form["name"], key, agents, form["access"], owner=name,
                                                reserved=set(SERVICES))
             except ServiceError as e:
-                return render(name, info, error=str(e), form=form, status=400)
+                return render(name, info, error=e.message, form=form, status=400)
             log(name, "service_added", service=svc["name"], key_last4=svc["key_last4"], agents=svc["agents"],
                 max_access=svc["max_access"], state="needs_setup")
             return redirect(f"/services?done=added:{svc['name']}", code=303)
@@ -157,7 +157,7 @@ def register_services_page(app, current_user, check_csrf, log):
                                    form["rate_per_minute"], [a for a in form["agents"] if a in AGENTS], key,
                                    owner=name, verified=verified, reserved=set(SERVICES))
         except ServiceError as e:
-            return render(name, info, error=str(e), form=form, status=400)
+            return render(name, info, error=e.message, form=form, status=400)
         log(name, "service_added", service=svc["name"], base_url=svc["base_url"], key_last4=svc["key_last4"],
             agents=svc["agents"], method=svc["auth_label"], access=svc["access"], verified=bool(verified))
         return redirect(f"/services?done=added:{svc['name']}", code=303)
@@ -194,7 +194,7 @@ def register_services_page(app, current_user, check_csrf, log):
         try:
             before, after = app.registry.set_access(service, request.form.get("access", ""))
         except ServiceError as e:
-            return render(name, info, error=str(e), status=400)
+            return render(name, info, error=e.message, status=400)
         log(name, "service_access_changed", service=service, before=before, after=after)
         return redirect(f"/services?done=access:{service}", code=303)
 

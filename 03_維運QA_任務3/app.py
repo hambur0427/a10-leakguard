@@ -16,7 +16,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, ses
 
 import flags
 from flags_page import register_flags_page
-from auth import register_auth
+from auth import register_auth, safe_next
 from agents import parse_agent_tokens, post_webhook, register_agent_api
 from dashboard import register_dashboard
 from owner_api import parse_owner_tokens, register_owner_api
@@ -107,7 +107,7 @@ def create_app(secret_key=None, database_path=None, agent_tokens=None, notify_ho
         if name not in USERS:
             # 瀏覽器開頁面時導向登入頁；API 呼叫仍回 401
             if request.method == "GET" and "text/html" in request.headers.get("Accept", ""):
-                abort(redirect(f"/login?next={request.path}"))
+                abort(redirect("/login?next=" + safe_next(request.path)))
             abort(401)
         return name, USERS[name]
 

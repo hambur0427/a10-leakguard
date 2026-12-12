@@ -345,6 +345,7 @@ def tls_server(tmp_path):
                                            serialization.NoEncryption()))
     s = FakeServer(lambda h: (200, {"Content-Type": "text/plain"}, h.headers.get("Host", "").encode()))
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(cert_path, key_path)
     s.server.socket = server_ctx.wrap_socket(s.server.socket, server_side=True)
     client_ctx = ssl.create_default_context(cafile=str(cert_path))

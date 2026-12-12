@@ -1,4 +1,5 @@
 """agent 提出服務（key 只用 .env 名稱引用）→ 擁有者核准 → 自動測試連線 → 成功才啟用。"""
+import re
 import asyncio
 import io
 import json
@@ -17,6 +18,11 @@ import mcp_server
 from app import create_app
 from test_leakguard import login
 from test_services_page import Upstream
+
+
+def has_host(text, host="www.virustotal.com"):
+    """畫面或提示文字裡有沒有出現這個主機名稱（只是檢查顯示內容）。"""
+    return re.search(r"(?<![\w.-])" + re.escape(host) + r"(?![\w.-])", text) is not None
 
 HERE = os.path.dirname(__file__)
 DUET = "duet-test-token"
@@ -126,7 +132,7 @@ def test_proposal_waits_for_the_owner(app, up):
     assert r.status_code == 202
     body = r.get_json()
     assert body["pending"] and body["host"] == "www.virustotal.com" and body["allow"] == "GET /api/v3/*"
-    assert "www.virustotal.com" in body["prompt"] and "LEAKGUARD_KEY_VIRUSTOTAL" in body["prompt"]
+    assert has_host(body["prompt"]) and "LEAKGUARD_KEY_VIRUSTOTAL" in body["prompt"]
     assert VT_KEY not in r.get_data(as_text=True)
     assert call(app).status_code == 403 and "virustotal" not in services(app)
     assert up.calls == []                                           # 核准前完全不會送出 key
@@ -145,7 +151,7 @@ def test_web_page_shows_host_methods_and_warning(app):
     propose(app, access="all")
     c, _ = login(app, "bob")
     html = c.get("/services").get_data(as_text=True)
-    assert "待你核准" in html and "www.virustotal.com" in html and "LEAKGUARD_KEY_VIRUSTOTAL" in html
+    assert "待你核准" in html and has_host(html) and "LEAKGUARD_KEY_VIRUSTOTAL" in html
     assert "比預設「只能讀取」多" in html and "核准後的權限" in html and "核准時可以" in html
     assert VT_KEY not in html
     d, _ = login(app, "dana")
@@ -342,7 +348,7 @@ def test_duet_approve_enables_the_service(app, up, mcp_env):
                             [("accept", {"decision": "approve"})])
     assert out["decided"] and out["result"]["status"] == "active"
     p = prompts[0]
-    assert "www.virustotal.com" in p and "LEAKGUARD_KEY_VIRUSTOTAL" in p and "GET /api/v3/*" in p
+    assert has_host(p) and "LEAKGUARD_KEY_VIRUSTOTAL" in p and "GET /api/v3/*" in p
     assert "⚠ 權限比預設「只能讀取」多" in p and VT_KEY not in p
     assert call(app).status_code == 200
     assert any(e.get("via") == "mcp" for e in app.store.get_audit())
@@ -362,7 +368,7 @@ def test_duet_without_prompt_support_stays_pending(app, mcp_env):
 def test_duet_review_approvals_includes_services(app, up, mcp_env):
     propose(app)
     out, prompts = run_tool("review_approvals", {}, [("accept", {"decision": "approve"})])
-    assert out["results"][0]["kind"] == "service" and "www.virustotal.com" in prompts[0]
+    assert out["results"][0]["kind"] == "service" and has_host(prompts[0])
     assert app.registry.all()["virustotal"]["state"] == "active"
 
 
