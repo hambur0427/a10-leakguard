@@ -22,7 +22,7 @@ def parse_owner_tokens(raw, users):
 
 
 def register_owner_api(app, users, log, visible_alerts, pending_revokes_for, proxy_pending_for,
-                       decide_revoke, decide_proxy):
+                       decide_revoke, decide_proxy, services_pending_for=None, decide_service=None):
     def current_owner():
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
@@ -44,7 +44,11 @@ def register_owner_api(app, users, log, visible_alerts, pending_revokes_for, pro
         proxies = [{"kind": "proxy", "id": r["id"], "agent": r["agent"], "reason": r["reason"],
                     "service": r["service"], "method": r["method"], "path": r["path"]}
                    for r in proxy_pending_for(name, info)]
-        return jsonify(revokes + proxies)
+        # agent 提出的服務只在呼叫端說要（?include=service）時列出，舊版 MCP server 不受影響
+        services = []
+        if services_pending_for and "service" in request.args.get("include", "").split(","):
+            services = services_pending_for(name, info)
+        return jsonify(revokes + proxies + services)
 
     @app.post("/api/owner/approvals/<kind>/<int:request_id>")
     def owner_decide(kind, request_id):
@@ -57,4 +61,6 @@ def register_owner_api(app, users, log, visible_alerts, pending_revokes_for, pro
             return jsonify(decide_revoke(name, info, request_id, approve, via="mcp"))
         if kind == "proxy":
             return jsonify(decide_proxy(name, info, request_id, approve, via="mcp"))
+        if kind == "service" and decide_service:
+            return jsonify(decide_service(name, info, request_id, approve, via="mcp"))
         abort(404)

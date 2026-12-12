@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_flag_toggles.html" as fl %}
 {% block title %}告警 · LeakGuard{% endblock %}
 {% block content %}
 {% set open_alerts = alerts | selectattr('status', 'equalto', 'open') | list %}
@@ -6,11 +7,26 @@
 {% set waiting = (pending | length) + (proxy_pending | length) %}
 {% set suspended = agent_status.values() | selectattr('suspended') | list %}
 
+{{ fl.styles() }}
+<style>
+  .flagbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 12px 18px; margin: 0 0 24px; }
+  .flagbar .item { display: flex; align-items: center; gap: 10px; }
+  .flagbar .name { font-weight: 700; }
+</style>
 <h1>外洩金鑰告警</h1>
-<p class="lead">
-  一鍵撤銷 <span class="{{ 'on' if revoke_on else 'off' }}">{{ 'ON' if revoke_on else 'OFF' }}</span>
-  · 分級通知 <span class="{{ 'on' if notify_on else 'off' }}">{{ 'ON' if notify_on else 'OFF' }}</span>
-</p>
+<section class="card flagbar" aria-label="功能開關">
+  {% for f in flag_rows %}
+  <div class="item">
+    {{ fl.switch(f, role == 'admin') }}
+    <span><span class="name">{{ f.label }}</span>
+      <span class="muted small"><span data-flag-state="{{ f.name }}" class="{{ 'on' if f.enabled else 'off' }}">{{ 'ON' if f.enabled else 'OFF' }}</span>
+        · rollout <span data-flag-rollout="{{ f.name }}">{{ f.rollout }}%</span>{% if f.enabled and not f.applies %} · 尚未開放給你{% endif %}</span></span>
+  </div>
+  {% endfor %}
+  {% if role == 'admin' %}<span class="muted small" style="margin-left:auto">拖動或點一下切換；rollout 到 <a href="/flags">功能開關</a> 調整</span>
+  {% else %}<span class="muted small" style="margin-left:auto">只有管理員能切換</span>{% endif %}
+</section>
+<p class="muted small" id="flag-reload" hidden>開關已變更，<a href="/alerts">重新整理</a>後告警列表的按鈕與通知方式會跟著更新。</p>
 
 <section class="stats" aria-label="摘要">
   <div class="card stat"><div class="label">未處理告警</div><div class="value">{{ open_alerts | length }}</div></div>
@@ -71,7 +87,18 @@
         {% for a in alerts %}
         <tr class="{{ a.severity if notify_on else '' }}">
           <td class="muted hide-sm">{{ a.id }}</td>
-          <td><div>{{ a.type }}</div><div class="muted small">{{ a.repo }}{% if a.location %} · {{ a.location }}{% endif %}</div></td>
+          <td><div>{{ a.type }}</div><div class="muted small">{{ a.repo }}{% if a.location %} · {{ a.location }}{% endif %}</div>
+            {% if a.service %}<div class="small"><span class="badge plain" title="撤銷時會停用這個服務">服務：{{ a.service }}</span></div>{% endif %}
+            {% if a.repo in owned and a.status == 'open' and link_services %}
+            <form class="inline small" method="post" action="/alerts/{{ a.id }}/service">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label class="muted">連結服務
+              <select name="service" onchange="this.form.requestSubmit()" aria-label="#{{ a.id }} 連結的服務">
+                <option value="">（不連結）</option>
+                {% for s in link_services %}<option value="{{ s }}" {{ 'selected' if a.service == s }}>{{ s }}</option>{% endfor %}
+              </select></label>
+            </form>
+            {% endif %}</td>
           <td><span class="badge {{ a.severity if notify_on else '' }}">{{ a.severity }}</span></td>
           <td class="hide-sm muted small nowrap">{{ channels[a.id] }}</td>
           <td class="hide-sm">{% if a.status == 'open' %}<span class="badge plain">未處理</span>{% else %}<span class="badge ok">已撤銷</span>{% endif %}</td>
@@ -164,4 +191,6 @@ setInterval(async () => {
   if ((items[0] ? items[0].id : 0) !== lastId) location.reload();
 }, 8000);
 </script>
+{% if role == 'admin' %}{{ fl.script(csrf) }}
+<script>document.addEventListener("flag-changed", () => { document.getElementById("flag-reload").hidden = false; });</script>{% endif %}
 {% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}登入 · LeakGuard{% endblock %}
+{% block head %}
+<style>
+  .login-wrap { max-width: 380px; margin: 56px auto 0; }
+  .login-wrap h1 { margin-bottom: 6px; }
+  .login-wrap .card-body { padding: 22px 22px 24px; }
+  .field { margin-bottom: 16px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  input[type=text], input[type=password] { width: 100%; font: inherit; font-size: 14px; padding: 10px 12px; border: 1px solid #d0d5dd; border-radius: 8px; }
+  .alert { border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 14px; background: var(--red-bg); color: var(--red); }
+  button.primary { width: 100%; padding: 10px; font-size: 14px; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="login-wrap">
+  <h1>登入</h1>
+  <p class="lead">登入後才能看告警、核准請求和管理服務。</p>
+  {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+  <section class="card">
+    <form class="card-body" method="post" action="/login">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="field"><label for="username">帳號</label>
+        <input id="username" name="username" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" value="{{ username }}" {{ '' if username else 'autofocus' }}></div>
+      <div class="field"><label for="password">密碼</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" {{ 'autofocus' if username }}></div>
+      <button class="primary">登入</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

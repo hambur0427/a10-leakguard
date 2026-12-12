@@ -1,0 +1,167 @@
+{#- 功能開關的滑動式 toggle：管理員可以拖或點一下切換，立即存檔；非管理員只看得到狀態。
+    權限、CSRF、稽核紀錄都在伺服器端（POST /flags/<flag>）。 -#}
+
+{% macro switch(f, editable, size='') -%}
+<button type="button" class="tgl {{ size }} {{ 'is-on' if f.enabled else '' }}" role="switch"
+        aria-checked="{{ 'true' if f.enabled else 'false' }}" aria-label="{{ f.label }}"
+        data-flag="{{ f.name }}" data-label="{{ f.label }}" {{ '' if editable else 'disabled aria-disabled=true' }}
+        title="{{ ('拖動或點一下切換「' ~ f.label ~ '」') if editable else '只有管理員能切換' }}">
+  <span class="tgl-track"><span class="tgl-txt on">ON</span><span class="tgl-txt off">OFF</span></span>
+  <span class="tgl-knob"></span>
+</button>
+{%- endmacro %}
+
+{% macro styles() %}
+<style>
+  .tgl { --w: 64px; --h: 30px; --k: 24px; position: relative; width: var(--w); height: var(--h); padding: 0;
+         border: 0; border-radius: 999px; background: #d0d5dd; cursor: grab; touch-action: none; flex: none;
+         transition: background .18s; user-select: none; }
+  .tgl.lg { --w: 84px; --h: 38px; --k: 30px; }
+  .tgl.is-on { background: var(--ok); }
+  .tgl:focus-visible { outline: 3px solid #84adff; outline-offset: 2px; }
+  .tgl[disabled] { cursor: not-allowed; opacity: .75; }
+  .tgl.busy { cursor: progress; opacity: .7; }
+  .tgl.dragging { cursor: grabbing; }
+  .tgl-knob { position: absolute; top: calc((var(--h) - var(--k)) / 2); left: calc((var(--h) - var(--k)) / 2);
+              width: var(--k); height: var(--k); border-radius: 50%; background: #fff;
+              box-shadow: 0 1px 3px rgba(16,24,40,.3); transition: transform .18s; pointer-events: none; }
+  .tgl.is-on .tgl-knob { transform: translateX(calc(var(--w) - var(--h))); }
+  .tgl.dragging .tgl-knob { transition: none; }
+  .tgl-track { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between;
+               padding: 0 9px; font-size: 11px; font-weight: 800; color: #fff; letter-spacing: .04em; pointer-events: none; }
+  .tgl.lg .tgl-track { font-size: 13px; padding: 0 11px; }
+  .tgl .tgl-txt.on { visibility: hidden; } .tgl.is-on .tgl-txt.on { visibility: visible; }
+  .tgl .tgl-txt.off { visibility: visible; } .tgl.is-on .tgl-txt.off { visibility: hidden; }
+  .tgl .tgl-txt.off { color: #475467; }
+  .tgl-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50; max-width: 90vw;
+               padding: 12px 18px; border-radius: 10px; font-weight: 600; box-shadow: 0 8px 24px rgba(16,24,40,.18); }
+  .tgl-toast.ok { background: var(--green-bg); color: var(--ok); }
+  .tgl-toast.err { background: var(--red-bg); color: var(--red); }
+</style>
+{% endmacro %}
+
+{% macro script(csrf) %}
+<script>
+(() => {
+  const CSRF = {{ csrf | tojson }};
+  let toastTimer;
+  function toast(msg, ok) {
+    let t = document.querySelector(".tgl-toast");
+    if (!t) { t = document.createElement("div"); t.className = "tgl-toast"; t.setAttribute("role", "status"); document.body.append(t); }
+    t.textContent = msg; t.className = "tgl-toast " + (ok ? "ok" : "err"); t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ok ? 2500 : 6000);
+  }
+  async function save(flag, body) {
+    let res, data = {};
+    try {
+      res = await fetch("/flags/" + encodeURIComponent(flag), {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "Accept": "application/json", "X-CSRF-Token": CSRF},
+        body: JSON.stringify(body)});
+      data = await res.json().catch(() => ({}));
+    } catch (e) { throw new Error("連不到 LeakGuard，沒有存檔"); }
+    if (!res.ok) {
+      const why = {401: "登入已過期，請重新登入", 403: "沒有權限或頁面已過期（請重新整理）", 404: "找不到這個開關"}[res.status];
+      throw new Error(data.error || why || ("存檔失敗（" + res.status + "）"));
+    }
+    return data;
+  }
+  function paint(flag, enabled, rollout, saved = true) {
+    document.querySelectorAll(`[data-flag="${flag}"].tgl`).forEach(el => {
+      el.classList.toggle("is-on", enabled); el.setAttribute("aria-checked", String(enabled));
+    });
+    document.querySelectorAll(`[data-flag-state="${flag}"]`).forEach(el => {
+      el.textContent = enabled ? "ON" : "OFF"; el.classList.toggle("on", enabled); el.classList.toggle("off", !enabled);
+    });
+    if (rollout !== undefined) document.querySelectorAll(`[data-flag-rollout="${flag}"]`).forEach(el => {
+      if ("value" in el && el.tagName === "INPUT") el.value = rollout; else el.textContent = rollout + "%";
+    });
+    document.querySelectorAll(`[data-flag-bar="${flag}"]`).forEach(el => el.classList.toggle("off", !enabled));
+    document.querySelectorAll(`[data-flag-bar="${flag}"] > i`).forEach(el => { if (rollout !== undefined) el.style.width = rollout + "%"; });
+    document.querySelectorAll(`[data-flag-note="${flag}"]`).forEach(el => {
+      const r = rollout !== undefined ? rollout : el.dataset.rollout;
+      el.dataset.rollout = r;
+      el.textContent = enabled ? `ON：開放給 ${r}% 的使用者（依帳號固定分組）` : "OFF：所有人都用不到（rollout 不影響）";
+    });
+    if (saved) document.dispatchEvent(new CustomEvent("flag-changed", {detail: {flag, enabled, rollout}}));
+  }
+
+  // ---- toggle：點一下或拖動切換，失敗彈回原狀 ----
+  async function setSwitch(el, want) {
+    const was = el.classList.contains("is-on");
+    if (want === was || el.classList.contains("busy")) { el.classList.toggle("is-on", was); return; }
+    el.classList.add("busy"); el.classList.toggle("is-on", want); el.setAttribute("aria-checked", String(want));
+    try {
+      const r = await save(el.dataset.flag, {enabled: want});
+      paint(el.dataset.flag, r.enabled, r.rollout);
+      toast(`已切換「${r.label}」為 ${r.enabled ? "ON" : "OFF"}，立即生效`, true);
+    } catch (e) {
+      paint(el.dataset.flag, was, undefined, false);    // 彈回原狀（沒有存檔）
+      toast(`切換「${el.dataset.label}」失敗：${e.message}`, false);
+    } finally { el.classList.remove("busy"); }
+  }
+  document.querySelectorAll(".tgl[data-flag]:not([disabled])").forEach(el => {
+    let startX = null, moved = false, knob = el.querySelector(".tgl-knob");
+    const travel = () => el.clientWidth - el.clientHeight;
+    el.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || el.classList.contains("busy")) return;
+      startX = e.clientX; moved = false; el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener("pointermove", e => {
+      if (startX === null) return;
+      const dx = e.clientX - startX;
+      if (Math.abs(dx) > 3) moved = true;
+      if (!moved) return;
+      el.classList.add("dragging");
+      const base = el.classList.contains("is-on") ? travel() : 0;
+      knob.style.transform = `translateX(${Math.max(0, Math.min(travel(), base + dx))}px)`;
+    });
+    const end = e => {
+      if (startX === null) return;
+      const dx = e.clientX - startX, isOn = el.classList.contains("is-on");
+      startX = null; el.classList.remove("dragging"); knob.style.transform = "";
+      if (e.type === "pointercancel") return;
+      if (!moved) { setSwitch(el, !isOn); return; }                 // 點一下
+      const pos = (isOn ? travel() : 0) + dx;
+      setSwitch(el, pos > travel() / 2);                             // 拖過一半就切換，否則彈回
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    el.addEventListener("click", e => e.preventDefault());           // 由 pointer 事件處理
+    el.addEventListener("keydown", e => {
+      if (e.key === " " || e.key === "Enter") { e.preventDefault(); setSwitch(el, !el.classList.contains("is-on")); }
+      if (e.key === "ArrowRight") { e.preventDefault(); setSwitch(el, true); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); setSwitch(el, false); }
+    });
+  });
+
+  // ---- rollout 滑桿：放開時存檔，失敗彈回原值 ----
+  document.querySelectorAll("[data-rollout-for]").forEach(box => {
+    const flag = box.dataset.rolloutFor, range = box.querySelector("input[type=range]"),
+          num = box.querySelector("input[type=number]");
+    let saved = Number(range.value);
+    range.addEventListener("input", () => { num.value = range.value; });
+    num.addEventListener("input", () => { if (num.value !== "") range.value = num.value; });
+    async function commit(value) {
+      if (String(value) === String(saved)) return;
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0 || n > 100) {
+        range.value = num.value = saved; toast("rollout 要是 0～100 的整數，沒有存檔", false); return;
+      }
+      box.classList.add("busy");
+      try {
+        const r = await save(flag, {rollout: n});
+        saved = r.rollout; paint(flag, r.enabled, r.rollout);
+        toast(`已將「${r.label}」的 rollout 設為 ${r.rollout}%，立即生效`, true);
+      } catch (e) {
+        range.value = num.value = saved;
+        toast(`rollout 存檔失敗：${e.message}`, false);
+      } finally { box.classList.remove("busy"); }
+    }
+    range.addEventListener("change", () => commit(range.value));
+    num.addEventListener("change", () => commit(num.value));
+    num.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); commit(num.value); } });
+  });
+})();
+</script>
+{% endmacro %}

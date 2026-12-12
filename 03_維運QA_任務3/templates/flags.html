@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "_flag_toggles.html" as fl %}
+{% block title %}功能開關 · LeakGuard{% endblock %}
+{% block content %}
+{{ fl.styles() }}
+<style>
+  .rollout.busy { opacity: .6; }
+  .flag-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .flag-card .card-body { padding: 18px 20px 20px; }
+  .state { font-size: 30px; font-weight: 800; letter-spacing: .04em; }
+  .state.on { color: var(--ok); } .state.off { color: var(--danger); }
+  .meta { display: flex; gap: 18px; flex-wrap: wrap; margin: 6px 0 16px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg label { padding: 8px 18px; cursor: pointer; font-weight: 700; border-right: 1px solid var(--line); }
+  .seg label:last-child { border-right: 0; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg input:checked + span { color: #fff; }
+  .seg label:has(input[value="1"]:checked) { background: var(--ok); color: #fff; }
+  .seg label:has(input[value="0"]:checked) { background: var(--danger); color: #fff; }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: -2px; }
+  .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  .row .lbl { width: 84px; font-weight: 600; font-size: 14px; }
+  .rollout { display: flex; align-items: center; gap: 10px; }
+  .rollout input[type=range] { width: 200px; }
+  .rollout input[type=number] { width: 76px; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .bar { height: 8px; background: var(--gray-bg); border-radius: 99px; overflow: hidden; margin-top: 2px; }
+  .bar > i { display: block; height: 100%; background: var(--ok); }
+  .bar.off > i { background: #d0d5dd; }
+  .alert-ok, .alert-err { border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; font-weight: 600; }
+  .alert-ok { background: var(--green-bg); color: var(--ok); }
+  .alert-err { background: var(--red-bg); color: var(--red); }
+  .chg { white-space: nowrap; }
+  @media (max-width: 860px) { .flag-grid { grid-template-columns: 1fr; } }
+</style>
+
+<h1>功能開關</h1>
+<p class="lead">只有管理員看得到。拖動或點一下開關就切換、立即生效（寫回 flags.json），每次修改都記進稽核紀錄。</p>
+
+{% if notice %}<div class="alert-ok" role="status">{{ notice }}</div>{% endif %}
+{% if error %}<div class="alert-err" role="alert">{{ error }}</div>{% endif %}
+
+<div class="flag-grid">
+{% for f in rows %}
+  <section class="card flag-card" aria-labelledby="h-{{ f.name }}" id="flag-{{ f.name }}">
+    <div class="card-head">
+      <div><h2 id="h-{{ f.name }}">{{ f.label }}</h2><div class="muted small"><code>{{ f.name }}</code></div></div>
+      <div class="state {{ 'on' if f.enabled else 'off' }}" data-flag-state="{{ f.name }}">{{ 'ON' if f.enabled else 'OFF' }}</div>
+    </div>
+    <div class="card-body">
+      <div class="muted small">{{ f.desc }}</div>
+      <div class="meta small muted">
+        <span>rollout：<b style="color:var(--ink)" data-flag-rollout="{{ f.name }}">{{ f.rollout }}%</b></span>
+        {% if f.owner %}<span>負責：{{ f.owner }}</span>{% endif %}
+        {% if f.expires %}<span>到期：{{ f.expires }}</span>{% endif %}
+      </div>
+      <div class="bar {{ '' if f.enabled else 'off' }}" aria-hidden="true" data-flag-bar="{{ f.name }}"><i style="width: {{ f.rollout }}%"></i></div>
+      <div class="muted small" style="margin:6px 0 18px" data-flag-note="{{ f.name }}" data-rollout="{{ f.rollout }}">
+        {% if not f.enabled %}OFF：所有人都用不到（rollout 不影響）{% else %}ON：開放給 {{ f.rollout }}% 的使用者（依帳號固定分組）{% endif %}
+      </div>
+
+      <div class="row"><span class="lbl">狀態</span>
+        {{ fl.switch(f, true, 'lg') }}
+        <span class="muted small">拖動或點一下就切換，立即生效</span></div>
+      <div class="row"><label class="lbl" for="r-{{ f.name }}">rollout</label>
+        <div class="rollout" data-rollout-for="{{ f.name }}">
+          <input type="range" min="0" max="100" step="1" value="{{ f.rollout }}" aria-label="{{ f.label }} rollout 滑桿">
+          <input id="r-{{ f.name }}" type="number" min="0" max="100" step="1" value="{{ f.rollout }}"> %
+        </div></div>
+      <div class="muted small">rollout 放開滑桿（或輸入後按 Enter）就存檔。</div>
+    </div>
+  </section>
+{% endfor %}
+</div>
+
+<section class="card" style="margin-top:24px" aria-labelledby="hist-h">
+  <div class="card-head"><h2 id="hist-h">最近的修改</h2><span class="muted small">完整紀錄在 /admin/audit</span></div>
+  {% if history %}
+  <table>
+    <thead><tr><th>時間（UTC）</th><th>誰</th><th>開關</th><th>修改</th><th>從哪裡</th></tr></thead>
+    <tbody>
+    {% for e in history %}
+      <tr><td class="nowrap small">{{ e.time[:19]|replace('T', ' ') }}</td><td>{{ e.user }}</td>
+        <td>{{ labels.get(e.flag, e.flag) }}</td>
+        <td class="chg small">{{ 'ON' if e.before.enabled else 'OFF' }} {{ e.before.rollout }}% → <b>{{ 'ON' if e.after.enabled else 'OFF' }} {{ e.after.rollout }}%</b></td>
+        <td class="small muted">{{ '網頁' if e.via == 'web' else 'API' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<div class="card-body muted small" style="padding-top:14px">還沒有修改紀錄</div>{% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}{{ fl.script(csrf) }}{% endblock %}

@@ -36,7 +36,9 @@ server = MCPServer(
         "You can only request a revoke; a human repo owner must approve it. When approval is needed, "
         "LeakGuard shows the user a confirmation prompt; never answer it for the user. "
         "To call an external service, use call_service: LeakGuard adds the real API key for you, "
-        "so you never need or see the key."
+        "so you never need or see the key. To register a new service, the user first puts its key in "
+        ".env as LEAKGUARD_KEY_<NAME>; find it with list_key_names and call propose_service. A human owner "
+        "must approve it before it is used."
     ),
 )
 
@@ -62,7 +64,12 @@ def _call(method, path, body=None, token_env="LEAKGUARD_AGENT_TOKEN"):
                    422: "looks like a full secret; report only the location and the last 4 characters",
                    413: "request body is too large", 429: "rate limit reached; wait a minute",
                    502: "the external service did not answer", 503: "no API key is configured for that service"}
-        raise LeakGuardError(f"LeakGuard returned {e.code}: {meaning.get(e.code, 'error')}") from None
+        detail = meaning.get(e.code, "error")
+        try:                                  # LeakGuard 自己寫的錯誤說明（不含 key 或 token）
+            detail = json.loads(e.read().decode()).get("error") or detail
+        except Exception:  # noqa: BLE001
+            pass
+        raise LeakGuardError(f"LeakGuard returned {e.code}: {detail}") from None
 
 
 class Decision(BaseModel):
@@ -169,10 +176,15 @@ def get_alert(alert_id: int) -> dict:
 
 
 @server.tool()
-def report_leak(repo: str, type: str, severity: str, location: str = "", last4: str = "") -> dict:
+def report_leak(repo: str, type: str, severity: str, location: str = "", last4: str = "",
+                service: str = "") -> dict:
     """Report a leaked key. severity is high, medium or low. Give the file path and line as location
-    and at most the last 4 characters of the key. Never send the full key. The repo owners are notified."""
+    and at most the last 4 characters of the key. Never send the full key. The repo owners are notified.
+    If the leaked key belongs to a LeakGuard service (a name from list_services), pass it as service:
+    when the owner revokes the alert, LeakGuard disables that service at once."""
     body = {"repo": repo, "type": type, "severity": severity, "location": location, "last4": last4}
+    if service:
+        body["service"] = service
     return _call("POST", "/api/agent/leaks", body)
 
 
@@ -208,6 +220,7 @@ def list_services() -> list:
 async def call_service(service: str, method: str, path: str, ctx: Context, body: dict | None = None,
                        reason: str = "") -> dict:
     """Call an external service through LeakGuard. LeakGuard adds the real API key; you never see it.
+    If the service still needs setup, LeakGuard answers with an error telling you to call propose_service first.
     path is the URL path on that service, for example /v1/status. Requests outside the policy are
     denied, and repeated violations suspend this agent. Requests that need approval return a
     request_id: give a reason, then check it with get_proxy_request."""
@@ -231,6 +244,50 @@ def get_proxy_request(request_id: int) -> dict:
 
 
 @server.tool()
+def list_key_names() -> list:
+    """List the names of API keys the user has put in .env (LEAKGUARD_KEY_<NAME>) and which services use
+    them. Only names are returned; you can never read a key's value."""
+    return _call("GET", "/api/agent/key-names")
+
+
+@server.tool()
+async def propose_service(name: str, base_url: str, test_path: str, ctx: Context, key_name: str = "",
+                          auth: Literal["auto", "bearer", "header", "query"] = "auto", header_name: str = "",
+                          param_name: str = "", access: Literal["", "read", "approve_writes", "all"] = "",
+                          path_prefix: str = "", rate_per_minute: int = 30, reason: str = "") -> dict:
+    """Register an external service, or fill in the settings of one the owner already added.
+    If list_services shows the service with needs_setup (the owner saved its key on the LeakGuard
+    page), give name, base_url and test_path and omit key_name and access.
+    You cannot choose or change the permission (access) of an existing service: the owner sets it
+    on the LeakGuard page. For needs_setup and already-enabled services, omit access; if you pass
+    a value different from the owner's setting, the proposal is rejected with an error. For a brand-new service, refer to the key only by its .env name
+    (key_name, from list_key_names); you never see a key's value. base_url must be the
+    service's official https API address. test_path is a GET path that needs the key (for example
+    /user). auth: "auto" lets LeakGuard detect the header after approval; otherwise bearer, header
+    (with header_name) or query (with param_name), as in the service's Authentication docs. For new
+    services (not registered yet) access defaults to read; ask for more only when the task needs
+    it, and the owner decides the final permission when approving. Nothing is used until the owner
+    approves in a confirmation prompt (or on the LeakGuard page); then LeakGuard tests the connection
+    and enables the service only if the test succeeds. Check later with get_service_proposal."""
+    done = _finish(ctx)
+    if done is not None:
+        return done
+    body = {"name": name, "base_url": base_url, "key_name": key_name or None, "test_path": test_path,
+            "auth": auth, "header_name": header_name, "param_name": param_name, "access": access or None,
+            "path_prefix": path_prefix, "rate_per_minute": rate_per_minute, "reason": reason}
+    out = _call("POST", "/api/agent/service-proposals", body)
+    decided = await _ask_owner(ctx, "service", out["proposal_id"], out["prompt"])
+    return _merge(out["proposal_id"], decided, name=out["name"], host=out["host"], allow=out["allow"],
+                  needs_approval=out["needs_approval"])
+
+
+@server.tool()
+def get_service_proposal(proposal_id: int) -> dict:
+    """Check a service proposal: pending, active (approved and the connection test passed), failed or rejected."""
+    return _call("GET", f"/api/agent/service-proposals/{int(proposal_id)}")
+
+
+@server.tool()
 async def review_approvals(ctx: Context) -> dict:
     """Show the user every request that is waiting for their approval, as confirmation prompts.
     The user decides each one; you only report the results."""
@@ -243,7 +300,7 @@ async def review_approvals(ctx: Context) -> dict:
             decided = _apply(item["kind"], item["id"], answer.action, answer.content) if answer else NOT_SUPPORTED
             results.append({"kind": item["kind"], "request_id": item["id"], **decided})
         return {"pending": len(results), "results": results}
-    pending = _call("GET", "/api/owner/approvals", token_env="LEAKGUARD_OWNER_TOKEN")
+    pending = _call("GET", "/api/owner/approvals?include=service", token_env="LEAKGUARD_OWNER_TOKEN")
     if not pending:
         return {"pending": 0, "results": []}
     if not _can_prompt(ctx):
@@ -253,9 +310,12 @@ async def review_approvals(ctx: Context) -> dict:
         if item["kind"] == "revoke":
             alert = {"id": item["alert_id"], "type": item["type"], "repo": item["repo"], "severity": item["severity"]}
             message = _revoke_prompt(alert, item["reason"])
+        elif item["kind"] == "service":
+            message = item["prompt"]              # LeakGuard 產生：主機、開放的方法、權限與主機變更警示
         else:
             message = _proxy_prompt(item["service"], item["method"], item["path"], item["reason"])
-        messages[f"{item['kind']}-{item['id']}"] = (item, f"[{item['agent']}] " + message)
+        messages[f"{item['kind']}-{item['id']}"] = (item, message if item["kind"] == "service"
+                                                     else f"[{item['agent']}] " + message)
     if _new_protocol(ctx):                        # 新版協定第一輪：一次列出所有確認視窗
         return InputRequiredResult(
             input_requests={key: _prompt_request(msg) for key, (_, msg) in messages.items()},

@@ -105,11 +105,14 @@
 <body>
 <header class="topbar"><div class="topbar-in">
   <a class="brand" href="/alerts"><span class="brand-mark">L</span>LeakGuard</a>
-  <nav class="nav" aria-label="主選單">
+  {% if user %}<nav class="nav" aria-label="主選單">
     <a href="/alerts" class="{{ 'active' if nav == 'alerts' else '' }}">告警</a>
-    {% if role == 'admin' %}<a href="/admin/dashboard" class="{{ 'active' if nav == 'dashboard' else '' }}">儀表板</a>{% endif %}
+    {% if role in ('repo_owner', 'admin') %}<a href="/services" class="{{ 'active' if nav == 'services' else '' }}">服務</a>{% endif %}
+    {% if role == 'admin' %}<a href="/admin/dashboard" class="{{ 'active' if nav == 'dashboard' else '' }}">儀表板</a>
+    <a href="/flags" class="{{ 'active' if nav == 'flags' else '' }}">功能開關</a>{% endif %}
   </nav>
-  <div class="who"><span class="hide-sm">{{ user }} · {{ role }}</span><span class="avatar">{{ user[:1] }}</span></div>
+  <div class="who"><span class="hide-sm">{{ user }} · {{ role }}</span><span class="avatar">{{ user[:1] }}</span>
+    <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{ session.get('csrf', '') }}"><button type="submit">登出</button></form></div>{% endif %}
 </div></header>
 <main>
 {% block content %}{% endblock %}

@@ -1,0 +1,336 @@
+{% extends "base.html" %}
+{% block title %}服務 · LeakGuard{% endblock %}
+{% block head %}
+<style>
+  .form-card { max-width: 760px; }
+  .field { margin-bottom: 18px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+  label, .label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  input[type=text], input[type=url], input[type=number], input[type=password], select, textarea {
+    width: 100%; font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid #d0d5dd; border-radius: 8px; background: #fff; }
+  textarea { font-family: ui-monospace, Consolas, monospace; min-height: 64px; resize: vertical; }
+  .hint { color: var(--sub); font-size: 12px; margin-top: 5px; }
+  .hint.warn { color: var(--amber); }
+  .choices { display: grid; gap: 8px; }
+  .choice { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-weight: 400; margin: 0; }
+  .choice:has(input:checked) { border-color: var(--ink); background: #fafbfc; }
+  .choice input { margin-top: 3px; }
+  .choice b { display: block; font-size: 14px; }
+  .choice span { color: var(--sub); font-size: 12px; }
+  .checks { display: flex; gap: 16px; flex-wrap: wrap; }
+  .checks label { font-weight: 400; display: flex; gap: 6px; align-items: center; margin: 0; }
+  .alert { border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; font-size: 14px; }
+  .alert.err { background: var(--red-bg); color: var(--red); }
+  .alert.ok { background: var(--green-bg); color: var(--ok); }
+  .test-row { display: flex; gap: 10px; align-items: flex-start; }
+  .test-row input { flex: 1; }
+  #test-result { margin-top: 10px; display: none; }
+  #test-result ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--sub); }
+  details.adv { border: 1px solid var(--line); border-radius: 10px; padding: 0 14px; margin-bottom: 18px; }
+  details.adv summary { cursor: pointer; padding: 12px 0; font-weight: 600; font-size: 14px; }
+  details.adv[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  .preview { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--sub); margin-top: 6px; }
+  .rules code { display: inline-block; margin: 2px 4px 2px 0; }
+  .section-gap { margin-top: 24px; }
+  .note-box { background: var(--blue-bg); color: #344054; border-radius: 10px; padding: 12px 14px; font-size: 13px; margin-bottom: 18px; }
+  .proposals { border-color: #fdb022; }
+  .proposal { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .proposal:last-child { border-bottom: 0; }
+  .prop-title { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .dest { background: var(--amber-bg); border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; }
+  .dest .host { font-size: 16px; }
+  .flag { color: var(--amber); font-weight: 600; font-size: 14px; margin: 6px 0; }
+  .inline-flag { display: inline; margin-left: 6px; }
+  .warn-text { color: var(--red); }
+  dl.facts { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; margin: 10px 0 12px; font-size: 14px; }
+  dl.facts dt { color: var(--sub); }
+  dl.facts dd { margin: 0; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) { .row2 { grid-template-columns: 1fr; } .test-row { flex-direction: column; } }
+</style>
+{% endblock %}
+{% block content %}
+<h1>外部服務</h1>
+<p class="lead">新增的服務立即生效：agent 透過 <code>call_service</code> 使用，LeakGuard 補上 key，agent 看不到 key。</p>
+
+{% if error %}<div class="alert err" role="alert">{{ error }}</div>{% endif %}
+{% if notice %}{% set act, svc = notice.split(':', 1) if ':' in notice else (notice, '') %}
+<div class="alert ok" role="status">{{ {'added': '已新增', 'enable': '已啟用', 'disable': '已停用', 'delete': '已刪除'}.get(act, '已完成') }} {{ svc }}</div>{% endif %}
+
+{% if proposal_notice %}<div class="alert {{ 'ok' if proposal_notice.ok else 'err' }}" role="status">{{ proposal_notice.text }}</div>{% endif %}
+
+{% if proposals %}
+<section class="card proposals" aria-labelledby="prop-h">
+  <div class="card-head"><h2 id="prop-h">待你核准：agent 提出的服務</h2><span class="muted small">{{ proposals|length }} 個</span></div>
+  {% for p in proposals %}
+  <div class="proposal">
+    <div class="prop-title"><b>{{ p.name }}</b>
+      {% if p.setup %}<span class="badge medium">補齊設定</span>{% elif p.is_change %}<span class="badge medium">修改既有服務</span>{% elif p.state == 'failed' %}<span class="badge high">已核准，測試失敗</span>{% else %}<span class="badge low">新增</span>{% endif %}
+      <span class="muted small">由 {{ p.agent }} 提出</span></div>
+    <div class="dest">會把{% if p.key_env %} .env 裡的 <code>{{ p.key_env }}</code>{% else %}你在這頁存的 key <code>••••{{ p.key_last4 }}</code>{% endif %} 送到 <b class="host">{{ p.host }}</b>
+      <div class="muted small">{{ p.base_url }}{% if not p.key_found %} · <span class="warn-text">.env 裡還找不到這個 key</span>{% endif %}</div></div>
+    {% if p.host_changed %}<div class="flag">⚠ 主機變更：{{ p.previous_host }} → {{ p.host }}</div>{% endif %}
+    <dl class="facts">
+      <dt>開放的方法</dt><dd>直接放行 <code>{{ p.allow }}</code>{% if p.needs_approval %}<br>要你核准 <code>{{ p.needs_approval }}</code>{% endif %}</dd>
+      <dt>權限</dt><dd>{% if p.access_locked %}{{ p.access_label }} <span class="muted small">（沿用你設定的權限，agent 不能更改；要改請在下方服務清單調整）</span>
+        {% else %}agent 要求：{{ p.access_label }}{% if p.more_than_read %} <span class="flag inline-flag">⚠ 比預設「只能讀取」多</span>{% endif %}
+        <span class="muted small">（核准時可以在下面改）</span>{% endif %}</dd>
+      <dt>key 放法</dt><dd>{{ p.auth_label }}</dd>
+      <dt>測試路徑</dt><dd><code>{{ p.test_path }}</code></dd>
+      {% if p.reason %}<dt>agent 的理由</dt><dd class="muted">「{{ p.reason }}」（僅供參考）</dd>{% endif %}
+    </dl>
+    {% if p.state == 'failed' and not p.is_change %}<div class="alert err" style="margin:10px 0">{{ p.message }}</div>{% endif %}
+    <div class="actions" style="justify-content:flex-start">
+      <form class="inline approve-form" method="post" action="/services/proposals/{{ p.id }}/approve"><input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if not p.access_locked %}<label class="small">核准後的權限
+          <select name="access" aria-label="{{ p.name }} 核准後的權限">
+            {% for k in ('read', 'approve_writes', 'all') %}<option value="{{ k }}" {{ 'selected' if k == p.requested_access }}>{{ access_labels[k] }}</option>{% endfor %}
+          </select></label>{% endif %}
+        <button class="primary">{{ '重新測試' if p.state == 'failed' and not p.is_change else '同意並測試連線' }}</button></form>
+      <form class="inline" method="post" action="/services/proposals/{{ p.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="danger">拒絕</button></form>
+    </div>
+    <div class="hint">同意後會先用這把 key 測試連線（含自動偵測標頭），成功才啟用。</div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section class="card section-gap" aria-labelledby="list-h">
+  <div class="card-head"><h2 id="list-h">服務清單</h2><span class="muted small">{{ builtin|length + registered|length }} 個</span></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>服務</th><th>權限</th><th class="hide-sm">認證</th><th>狀態</th><th></th></tr></thead>
+    <tbody>
+    {% for s in registered %}
+    <tr>
+      <td><div>{{ s.name }}</div><div class="muted small">{{ s.base_url or '網址等 agent 補設定' }}</div></td>
+      <td class="rules">
+        {% if (role == 'admin' or s.owner == user) and s.owner and s.state in ('active', 'needs_setup') %}
+        <form class="inline access-form" method="post" action="/services/{{ s.name }}/access"><input type="hidden" name="csrf" value="{{ csrf }}">
+          <select name="access" aria-label="{{ s.name }} 的 agent 權限" onchange="this.form.requestSubmit()">
+            {% if s.access not in ('read', 'approve_writes', 'all') %}<option selected disabled>{{ s.access_label }}</option>{% endif %}
+            {% for k in ('read', 'approve_writes', 'all') %}<option value="{{ k }}" {{ 'selected' if k == s.access }}>{{ access_labels[k] }}</option>{% endfor %}
+          </select><noscript><button>改權限</button></noscript></form>
+        {% else %}<div>{{ s.access_label }}</div>{% endif %}
+        <div class="muted small">{% if s.rate_per_minute %}每分鐘 {{ s.rate_per_minute }} 次 · {% endif %}{{ s.agents|join(', ') }}</div></td>
+      <td class="hide-sm"><div>{{ s.auth_label or '—' }}</div><div class="muted small">{% if s.key_env %}<code>{{ s.key_env }}</code>（.env）{% else %}<code>••••{{ s.key_last4 }}</code>{% endif %}{% if s.verified %} · 已測試（{{ s.verified.status }}）{% elif s.state == 'active' %} · 未測試{% endif %}</div></td>
+      <td>{% if s.state == 'needs_setup' %}<span class="badge medium">待補設定</span>{% elif s.state == 'pending' %}<span class="badge medium">待核准</span>{% elif s.state == 'failed' %}<span class="badge high">測試失敗</span>{% elif s.state == 'rejected' %}<span class="badge plain">已拒絕</span>{% elif s.enabled %}<span class="badge ok">啟用</span>{% else %}<span class="badge plain">已停用</span>{% endif %}{% if s.pending_change %}<div class="muted small">有待核准的變更</div>{% endif %}</td>
+      <td style="text-align:right;white-space:nowrap">
+      {% if role == 'admin' or s.owner == user or s.owner is none %}
+        {% if s.state in ('active', 'needs_setup') %}<form class="inline" method="post" action="/services/{{ s.name }}/{{ 'disable' if s.enabled else 'enable' }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button>{{ '停用' if s.enabled else '啟用' }}</button></form>{% endif %}
+        <form class="inline" method="post" action="/services/{{ s.name }}/delete" onsubmit="return confirm('確定刪除 {{ s.name }}？{{ '.env 裡的 key 不會被刪除。' if s.key_env else 'key 會一併刪除，無法復原。' }}')">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">刪除</button></form>
+      {% else %}<span class="muted small">{{ s.owner }} 管理</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% for s in builtin %}
+    <tr>
+      <td><div>{{ s.name }} <span class="badge plain">內建</span></div><div class="muted small">{{ s.base_url }}</div></td>
+      <td class="rules">{% for r in s.rules %}<code>{{ r }}</code>{% endfor %}<div class="muted small">{{ s.agents|join(', ') }}</div></td>
+      <td class="hide-sm muted small">環境變數</td>
+      <td>{% if s.has_key %}<span class="badge ok">啟用</span>{% else %}<span class="badge plain">沒有 key</span>{% endif %}</td>
+      <td style="text-align:right"><span class="muted small">在 proxy.py 設定</span></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card form-card section-gap" aria-labelledby="add-h">
+  <div class="card-head"><h2 id="add-h">新增服務</h2></div>
+  <form id="svc-form" class="card-body" method="post" action="/services" autocomplete="off" style="padding-top:18px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+
+    <div class="field"><label for="name">1. 服務名稱</label>
+      <input id="name" name="name" type="text" required pattern="[a-z0-9][a-z0-9\-]{1,30}" value="{{ form.name }}" placeholder="例如 virustotal">
+      <div class="hint">agent 呼叫時用這個名稱；小寫英數與 -</div></div>
+
+    <div class="field"><label for="key">2. API key</label>
+      <input id="key" name="key" type="password" required autocomplete="new-password" spellcheck="false">
+      <div class="hint">存在 repo 以外的 ~/.leakguard；儲存後只顯示末 4 碼。</div></div>
+
+    <div class="field"><span class="label">3. agent 權限</span>
+      <div class="checks" style="margin-bottom:10px">{% for a in agents %}<label><input type="checkbox" name="agents" value="{{ a }}" {{ 'checked' if (a in (form.agents or [])) or (not form and a == 'duet-bot') }}>{{ a }}</label>{% endfor %}</div>
+      <div class="choices" role="radiogroup">
+        {% set access = form.access or 'read' %}
+        <label class="choice"><input type="radio" name="access" value="read" {{ 'checked' if access == 'read' }}>
+          <div><b>只能讀取</b><span>只放行 GET，其他一律拒絕</span></div></label>
+        <label class="choice"><input type="radio" name="access" value="approve_writes" {{ 'checked' if access == 'approve_writes' }}>
+          <div><b>寫入要核准</b><span>GET 直接放行；POST、PUT、PATCH、DELETE 要你在 LeakGuard 或 Duet 按同意</span></div></label>
+        <label class="choice"><input type="radio" name="access" value="all" {{ 'checked' if access == 'all' }}>
+          <div><b>全部允許</b><span>所有方法都直接放行</span></div></label>
+        <label class="choice" id="custom-choice" {{ '' if access == 'custom' else 'hidden' }}><input type="radio" name="access" value="custom" {{ 'checked' if access == 'custom' }}>
+          <div><b>自訂規則</b><span>用「進階」裡的原始規則</span></div></label>
+      </div>
+      <div class="hint">agent 不能更改這個權限；之後只有你能在服務清單調整。</div></div>
+
+    <div class="note-box">網址、key 放法等其他設定不用填。agent 第一次使用時會用 <code>propose_service</code> 補上；
+      key 要送到哪個主機要你在這頁或 Duet 按同意，同意後自動測試連線，成功才啟用。</div>
+
+    <details class="adv" id="adv" {{ 'open' if form.template or form.base_url or form.access == 'custom' }}>
+      <summary>進階：自己填網址與連線設定（可不填）</summary>
+      <div class="hint" style="margin-bottom:14px">填了網址就直接設定完成，不必等 agent 補。</div>
+      <div class="field"><label for="template">範本</label>
+        <select id="template" name="template">
+          <option value="" {{ 'selected' if not form.template }}>不使用範本</option>
+          {% for k, t in templates.items() %}<option value="{{ k }}" {{ 'selected' if form.template == k }}>{{ t.label }}</option>{% endfor %}
+        </select>
+        <div class="hint">選了常見服務，下面全部自動填好。</div></div>
+      <div class="field"><label for="base_url">網址</label>
+        <input id="base_url" name="base_url" type="url" value="{{ form.base_url }}" placeholder="https://api.example.com"></div>
+      <div class="field"><label for="auth_type">key 放在哪裡</label>
+        <select id="auth_type" name="auth_type">
+          <option value="" {{ 'selected' if not form.auth_type }}>自動偵測（按下方「測試連線」）</option>
+          <option value="bearer" {{ 'selected' if form.auth_type == 'bearer' }}>Bearer token（Authorization: Bearer …）</option>
+          <option value="header" {{ 'selected' if form.auth_type == 'header' }}>API key 標頭（例如 x-api-key）</option>
+          <option value="query" {{ 'selected' if form.auth_type == 'query' }}>網址參數（例如 ?api_key=…）</option>
+        </select>
+        <div class="hint">不確定就到服務 API 文件的 <b>Authentication</b> 段落照著選，或用自動偵測。</div>
+        <div id="header-field" class="field" style="margin:12px 0 0" hidden><label for="auth_header">標頭名稱</label>
+          <input id="auth_header" name="auth_header" type="text" value="{{ form.auth_header }}" placeholder="x-api-key"></div>
+        <div id="param-field" class="field" style="margin:12px 0 0" hidden><label for="auth_param">參數名稱</label>
+          <input id="auth_param" name="auth_param" type="text" value="{{ form.auth_param }}" placeholder="api_key">
+          <div class="hint warn">key 會出現在網址裡；只有服務文件這樣要求時才選。自動偵測不會試這種方式。</div></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label for="prefix">路徑範圍</label>
+          <input id="prefix" name="prefix" type="text" value="{{ form.prefix }}" placeholder="例如 /api/v3；空白代表全部">
+          <div class="preview" id="rules-preview"></div></div>
+        <div class="field"><label for="rate">每分鐘上限</label>
+          <input id="rate" name="rate_per_minute" type="number" min="1" max="600" value="{{ form.rate_per_minute }}" placeholder="30">
+          <div class="hint">agent 呼叫與測試連線都遵守</div></div>
+      </div>
+      <div class="field"><label for="test_path">測試連線</label>
+        <div class="test-row">
+          <input id="test_path" name="test_path" type="text" value="{{ form.test_path }}" placeholder="一條要 key 才會成功的路徑，例如 /user">
+          <button type="button" id="test-btn">測試連線</button>
+        </div>
+        <div class="hint">先不帶 key 確認會被拒（401/403），再帶 key 試；選「自動偵測」時依序試常見標頭，成功的方式存下來之後固定用。</div>
+        <div id="test-result" class="alert" role="status"></div></div>
+      <div class="field"><label for="auth_format">標頭值格式</label>
+        <input id="auth_format" name="auth_format" type="text" value="{{ form.auth_format }}" placeholder="{key}">
+        <div class="hint">選「API key 標頭」時使用；{key} 代表 key，例如 token {key}</div></div>
+      <div class="field"><label for="rules_allow">原始規則：直接放行</label>
+        <textarea id="rules_allow" name="rules_allow" placeholder="GET /api/v3/*">{{ form.rules_allow }}</textarea></div>
+      <div class="field"><label for="rules_approve">原始規則：要擁有者核准</label>
+        <textarea id="rules_approve" name="rules_approve" placeholder="POST /api/v3/*">{{ form.rules_approve }}</textarea>
+        <div class="hint">一行一條「方法 路徑」，* 代表任意。<label style="display:inline;font-weight:600"><input type="checkbox" id="use-custom" {{ 'checked' if form.access == 'custom' }}> 改用原始規則</label></div></div>
+    </details>
+
+    <div class="actions"><button class="primary">儲存</button></div>
+  </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const TEMPLATES = {{ templates | tojson }};
+const el = id => document.getElementById(id);
+const form = el("svc-form");
+
+function syncAuth() {
+  const t = el("auth_type").value;
+  el("header-field").hidden = t !== "header";
+  el("param-field").hidden = t !== "query";
+}
+
+function rulesPreview() {
+  const access = (form.querySelector("input[name=access]:checked") || {}).value;
+  const p = (el("prefix").value.trim().replace(/\/+$/, "")) + "/*";
+  const text = {
+    read: `放行 GET ${p}`,
+    approve_writes: `放行 GET ${p}；核准後才放行 POST / PUT / PATCH / DELETE ${p}`,
+    all: `放行 GET / POST / PUT / PATCH / DELETE ${p}`,
+    custom: "使用進階設定裡的原始規則",
+  }[access] || "";
+  el("rules-preview").textContent = text ? "會轉成：" + text : "";
+}
+
+// 不使用範本：清掉前一個範本留下的連線設定
+const BLANK = {base_url: "", auth_type: "", auth_header: "", rate_per_minute: "", prefix: "", test_path: ""};
+
+function applyTemplate() {
+  const key = el("template").value, t = TEMPLATES[key] || BLANK;
+  el("auth_param").value = "";
+  {
+    if (TEMPLATES[key] && !el("name").value) el("name").value = t.name;
+    el("base_url").value = t.base_url;
+    el("auth_type").value = t.auth_type;
+    el("auth_header").value = t.auth_header;
+    el("auth_format").value = "";
+    el("rate").value = t.rate_per_minute;
+    el("prefix").value = t.prefix;
+    el("test_path").value = t.test_path;
+  }
+  if (el("use-custom").checked) form.querySelector("input[name=access][value=read]").checked = true;
+  el("use-custom").checked = false;
+  el("custom-choice").hidden = true;
+  syncAuth(); rulesPreview();
+  showResult(null);
+}
+
+function showResult(res) {
+  const box = el("test-result");
+  if (!res) { box.style.display = "none"; return; }
+  box.className = "alert " + (res.ok ? "ok" : "err");
+  box.textContent = res.message;
+  if (res.attempts && res.attempts.length) {
+    const ul = document.createElement("ul");
+    for (const a of res.attempts) {
+      const li = document.createElement("li");
+      li.textContent = `${a.label} → ${a.status === null ? "連不到" : a.status}`;
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  }
+  box.style.display = "block";
+}
+
+async function testConnection() {
+  const btn = el("test-btn");
+  btn.disabled = true; btn.textContent = "測試中…";
+  try {
+    const r = await fetch("/services/test", { method: "POST", body: new FormData(form), credentials: "same-origin" });
+    const res = (r.headers.get("Content-Type") || "").includes("json") ? await r.json()
+      : { ok: false, message: `測試失敗（${r.status}）` };
+    showResult(res);
+    if (res.ok && res.auth && el("auth_type").value === "") {
+      // 自動偵測成功：把結果填回表單，儲存後固定用這個方式
+      const a = res.auth;
+      if (a.header === "Authorization" && a.format === "Bearer {key}") {
+        el("auth_type").value = "bearer";
+      } else {
+        el("auth_type").value = "header";
+        el("auth_header").value = a.header;
+        el("auth_format").value = a.format === "{key}" ? "" : a.format;
+      }
+      syncAuth();
+      el("test-result").firstChild.textContent += "；已套用到表單";
+    }
+  } catch (e) {
+    showResult({ ok: false, message: "測試失敗：連不到 LeakGuard" });
+  } finally {
+    btn.disabled = false; btn.textContent = "測試連線";
+  }
+}
+
+el("template").addEventListener("change", applyTemplate);
+el("template").addEventListener("input", applyTemplate);
+el("auth_type").addEventListener("change", syncAuth);
+el("prefix").addEventListener("input", rulesPreview);
+form.querySelectorAll("input[name=access]").forEach(r => r.addEventListener("change", rulesPreview));
+el("use-custom").addEventListener("change", e => {
+  el("custom-choice").hidden = !e.target.checked;
+  const target = e.target.checked ? "custom" : "read";
+  form.querySelector(`input[name=access][value=${target}]`).checked = true;
+  rulesPreview();
+});
+el("test-btn").addEventListener("click", testConnection);
+
+// 載入時：選了範本但欄位還空著（例如瀏覽器保留了選項），就再套用一次
+if (TEMPLATES[el("template").value] && !el("base_url").value) applyTemplate();
+else { syncAuth(); rulesPreview(); }
+</script>
+{% endblock %}

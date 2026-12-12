@@ -242,7 +242,8 @@ def test_http_forward_does_not_follow_redirects():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         status, _, _ = proxy.http_forward("GET", f"http://127.0.0.1:{server.server_port}/start",
-                                          {"Authorization": "Bearer k"}, None)
+                                          {"Authorization": "Bearer k"}, None,
+                                          resolve=lambda host, port: "127.0.0.1")   # 本機假伺服器
     finally:
         server.shutdown()
     assert status == 302 and [h[0] for h in hits] == ["/start"]
@@ -273,3 +274,19 @@ def test_mcp_call_service_end_to_end(app, calls, monkeypatch):
     out = json.loads(res.content[0].text)
     assert out["result"]["status"] == 200 and REAL_KEY not in res.content[0].text
     assert calls[0]["headers"]["Authorization"] == f"Bearer {REAL_KEY}"
+
+
+def test_key_env_overrides_the_default_name():
+    keys = proxy.service_keys_from_env({"GITHUB_TOKEN": "g", "HTTPBIN_TOKEN": "h", "LEAKGUARD_KEY_GITHUB": "ignored"})
+    assert keys == {"github": "g", "httpbin": "h"}
+
+
+@pytest.mark.parametrize("service,method,path,allowed", [
+    ("github", "GET", "/user", True), ("github", "GET", "/repos/o/r/contents/x", True),
+    ("github", "POST", "/user/repos", False), ("github", "DELETE", "/repos/o/r", False),
+    ("httpbin", "GET", "/headers", True), ("httpbin", "GET", "/get?x=1", True),
+    ("httpbin", "GET", "/anything", False), ("httpbin", "POST", "/post", False),
+])
+def test_real_service_policies(service, method, path, allowed):
+    rule = proxy.POLICIES["duet-bot"][service]
+    assert proxy.match_rule(rule["allow"], method, path) is allowed and not rule.get("approve")
